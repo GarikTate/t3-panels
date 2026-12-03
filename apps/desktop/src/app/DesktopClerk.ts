@@ -23,6 +23,8 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
+import * as DesktopAppActivation from "./DesktopAppActivation.ts";
+import { isSessionLink } from "./DesktopSessionLinks.ts";
 
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
 
@@ -61,6 +63,7 @@ export class DesktopClerk extends Context.Service<
       | ElectronApp.ElectronApp
       | ElectronWindow.ElectronWindow
       | DesktopWebLinks.DesktopWebLinks
+      | DesktopAppActivation.DesktopAppActivation
       | Scope.Scope
     >;
   }
@@ -109,7 +112,9 @@ export const make = Effect.gen(function* () {
   yield* electronApp.setPath("userData", userDataPath);
 
   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
-  if (!(yield* electronApp.requestSingleInstanceLock)) {
+  const primaryInstance = yield* electronApp.requestSingleInstanceLock;
+  (process as NodeJS.EventEmitter).emit("t3-panels:primary-instance", primaryInstance);
+  if (!primaryInstance) {
     yield* electronApp.quit;
     return yield* Effect.interrupt;
   }
@@ -167,6 +172,7 @@ export const make = Effect.gen(function* () {
       const electronApp = yield* ElectronApp.ElectronApp;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
+      const appActivation = yield* DesktopAppActivation.DesktopAppActivation;
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
 
@@ -222,7 +228,14 @@ export const make = Effect.gen(function* () {
         return true;
       };
       const args = yield* HostProcess.Arguments;
-      args.some((value) => startProviderAuthHandoff(value) || openAppLink(value));
+      const openSessionLink = (value: string | undefined) => {
+        if (!value || !isSessionLink(value)) return false;
+        void runPromise(appActivation.receiveSessionLink(value));
+        return true;
+      };
+      args.some(
+        (value) => startProviderAuthHandoff(value) || openSessionLink(value) || openAppLink(value),
+      );
       const openWebLink = (url: string) => {
         if (!DesktopWebLinks.isWebLink(url)) return false;
         void runPromise(webLinks.receive(url));
@@ -231,6 +244,7 @@ export const make = Effect.gen(function* () {
       handleOpenUrl = (url) =>
         startProviderAuthHandoff(url) ||
         resumeProviderAuth(url) ||
+        openSessionLink(url) ||
         openWebLink(url) ||
         openAppLink(url);
       for (const url of pendingOpenUrls.splice(0)) handleOpenUrl(url);
@@ -243,7 +257,10 @@ export const make = Effect.gen(function* () {
         if (
           argv?.some(
             (value) =>
-              startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
+              startProviderAuthHandoff(value) ||
+              resumeProviderAuth(value) ||
+              openSessionLink(value) ||
+              openAppLink(value),
           )
         )
           return;

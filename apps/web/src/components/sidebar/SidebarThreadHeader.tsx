@@ -4,6 +4,7 @@ import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -17,6 +18,7 @@ export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
+  onNewThreadPointerDown?: (event: ReactPointerEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
   newThreadInProjectShortcutLabel: string | null | undefined;
@@ -35,6 +37,7 @@ export function SidebarThreadHeader({
   hasProjects,
   projectScope,
   onNewThread,
+  onNewThreadPointerDown,
   newThreadDisabled,
   newThreadShortcutLabel,
   newThreadInProjectShortcutLabel,
@@ -118,6 +121,7 @@ export function SidebarThreadHeader({
           }
           disabled={newThreadDisabled}
           onClick={onNewThread}
+          onPointerDown={onNewThreadPointerDown}
         >
           <SquarePenIcon />
         </SidebarHeaderIconButton>

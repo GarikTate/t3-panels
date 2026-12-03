@@ -18,6 +18,7 @@ import {
   resolveSelectionActionPosition,
   type SelectionActionPoint,
 } from "~/lib/selectionActions";
+import { SelectionWordCount } from "~/wordCount/SelectionWordCount";
 import { Button } from "../ui/button";
 import { BackgroundThreadContext } from "./backgroundThread";
 
@@ -211,6 +212,7 @@ export function AssistantSelectionToolbar({
         }
       }}
     >
+      <SelectionWordCount text={selection.citation.text} />
       <QuoteIcon aria-hidden="true" className="size-3.5" />
       {tooLong
         ? gt("Shorten selection")

@@ -1,6 +1,6 @@
 import "~/index.css";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   relatedShells: [] as unknown[],
   threadTitles: {} as Record<string, string>,
   archivedThreads: [] as unknown[],
+  dispatched: [] as { command: unknown; request: unknown }[],
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -29,7 +30,15 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
   useAtomValue: (() => false) as never,
 }));
 
-vi.mock(import("../../state/entities"), () => ({
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: (() => true) as never,
+}));
+
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  readEnvironmentServerConfigLoaded: (() => true) as never,
+  readThreadShell: (() => null) as never,
   useQuietThreadShell: (() => null) as never,
   useQuietThreadProjection: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
@@ -41,7 +50,8 @@ vi.mock(import("../../state/entities"), () => ({
   useHiddenThreadKeys: (() => new Set()) as never,
   useAnyEnvironmentHiding: (() => false) as never,
 }));
-vi.mock(import("../../state/environments"), () => ({
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
   // The click rule reads the client setting, whose module asks for these.
   useEnvironments: (() => []) as never,
   usePrimaryEnvironment: (() => null) as never,
@@ -52,27 +62,39 @@ vi.mock(import("../../state/peerLinks"), () => ({
   peerLinkEnvironment: { readThread: {} } as never,
   useLinkedEnvironments: (() => new Map()) as never,
 }));
-vi.mock(import("../../lib/archivedThreadsState"), () => ({
+vi.mock(import("../../lib/archivedThreadsState"), async (original) => ({
+  ...(await original()),
   useArchivedThreadSnapshots: (() => ({
     snapshots: [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }],
   })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async () =>
-    state.commandSucceeds
+  useAtomCommand: ((command: unknown) => async (request: unknown) => {
+    state.dispatched.push({ command, request });
+    return state.commandSucceeds
       ? AsyncResult.success(undefined)
-      : AsyncResult.failure(Cause.fail(new Error("Connection lost")))) as never,
+      : AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+  }) as never,
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
-import { fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
+import {
+  selectThreadPanelOpen,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
+import { emptyLayout } from "../../sessionPanels/layout";
+import { sessionPanelStore } from "../../sessionPanels/store";
 import { ScrollArea } from "../ui/scroll-area";
 import { ToastProvider } from "../ui/toast";
+import { SESSION_PANEL_DROP_EVENT } from "./threadContextDrag";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
+import { threadEnvironment } from "../../state/threads";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("fork");
@@ -83,6 +105,9 @@ function setup() {
   state.relatedShells = [];
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
+  state.dispatched = [];
+  sessionPanelStore.setState({ enabled: false, linkMode: "newpanel", layout: emptyLayout() });
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   state.projection = {
     thread: {
       id: threadId,
@@ -98,6 +123,58 @@ function setup() {
     providerSessions: [{ id: "session", status: "ready" }],
   };
 }
+
+it("shows when a Lineage agent started, keeps counting after it finishes, and titles its duration", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const environmentId = EnvironmentId.make("local");
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("started-child"),
+        nativeTaskRef: null,
+        prompt: "Inspect the change",
+        title: "Started child",
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: DateTime.makeUnsafe("2026-11-16T09:51:00.000Z"),
+        completedAt: DateTime.makeUnsafe("2026-11-16T09:55:12.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-11-16T09:55:12.000Z"),
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  using _timers = fakeTimers();
+  vi.setSystemTime(Date.parse("2026-11-16T10:00:00.000Z"));
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+
+  // Assert synchronously: expect.element polls on timers this test fakes.
+  const started = screen.getByText("started 9m ago").element();
+  expect(started.getAttribute("title")).toBe("Ran 4m 12s");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(started.textContent).toBe("started 10m ago");
+  expect(started.getAttribute("title")).toBe("Ran 4m 12s");
+});
 
 it.each([
   ["merge", "Could not merge back"],
@@ -276,6 +353,306 @@ it("keeps focus on the list when Show more pages reveal the last rows", async ()
   await screen.getByRole("button", { name: /Previous agents/ }).click();
   await screen.getByRole("button", { name: "Show 1 more" }).click();
   await expect.element(screen.getByRole("list", { name: "Related threads" })).toHaveFocus();
+});
+
+it.each([
+  { modifier: "Plain", groups: 2, focusedTabs: 1 },
+  { modifier: "Shift", groups: 1, focusedTabs: 1 },
+  { modifier: "Alt", groups: 1, focusedTabs: 2 },
+] as const)(
+  "opens a Lineage agent in session panels with a $modifier click (Session links: New panel)",
+  async ({ modifier, groups, focusedTabs }) => {
+    setup();
+    const projection = makeThreadProjectionFixture();
+    const environmentId = EnvironmentId.make("local");
+    const parentRef = scopeThreadRef(environmentId, projection.thread.id);
+    const childRef = scopeThreadRef(environmentId, ThreadId.make("panel-child"));
+    state.projection = {
+      ...projection,
+      subagents: [
+        {
+          id: NodeId.make("agent"),
+          threadId: projection.thread.id,
+          runId: null,
+          parentNodeId: NodeId.make("parent"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: "codex",
+          providerInstanceId: projection.thread.providerInstanceId,
+          providerThreadId: null,
+          childThreadId: childRef.threadId,
+          nativeTaskRef: null,
+          prompt: "Inspect the change",
+          title: "Panel child",
+          model: null,
+          status: "completed",
+          result: null,
+          startedAt: null,
+          completedAt: projection.thread.updatedAt,
+          updatedAt: projection.thread.updatedAt,
+        },
+      ],
+    };
+    using _bridge = stubGlobal("desktopBridge", {});
+    sessionPanelStore.getState().setEnabled(true);
+    sessionPanelStore.getState().openSession(parentRef, "panel");
+    useRightPanelStore.getState().setThreadPanelOpen(parentRef, "popover", true);
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={projection.thread.id}
+        showLineage
+        showSideChats
+      />,
+      { router: `/local/${projection.thread.id}` },
+    );
+    await screen.getByRole("button", { name: /Previous agents/ }).click();
+    const child = screen.getByRole("button", { name: /Panel child/ });
+    await userEvent.click(child, { modifiers: modifier === "Plain" ? [] : [modifier] });
+
+    const { layout } = sessionPanelStore.getState();
+    expect(layout.groups).toHaveLength(groups);
+    if (modifier !== "Shift") {
+      expect(layout.groups[0]!.tabs.map((tab) => tab.threadRef)).toContain(parentRef);
+    }
+    const focused = layout.groups.find((group) => group.id === layout.focusedGroupId);
+    expect(focused?.tabs).toHaveLength(focusedTabs);
+    expect(focused?.tabs.find((tab) => tab.id === focused.activeTabId)?.threadRef).toEqual(
+      childRef,
+    );
+    expect(screen.router?.state.location.pathname).toBe(`/local/${projection.thread.id}`);
+    // A plain click hides the card by leaving the thread; a panel click closes it the same way.
+    expect(
+      selectThreadPanelOpen(
+        useRightPanelStore.getState().threadPanelVisibilityByThreadKey,
+        parentRef,
+        "popover",
+      ),
+    ).toBe(false);
+  },
+);
+
+it("ignores Ctrl on a Lineage agent while session panels are on", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const environmentId = EnvironmentId.make("local");
+  const parentRef = scopeThreadRef(environmentId, projection.thread.id);
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("panel-child"),
+        nativeTaskRef: null,
+        prompt: "Inspect the change",
+        title: "Panel child",
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: null,
+        completedAt: projection.thread.updatedAt,
+        updatedAt: projection.thread.updatedAt,
+      },
+    ],
+  };
+  using _bridge = stubGlobal("desktopBridge", {});
+  sessionPanelStore.getState().setEnabled(true);
+  sessionPanelStore.getState().openSession(parentRef, "panel");
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+    { router: `/local/${projection.thread.id}` },
+  );
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  const layout = sessionPanelStore.getState().layout;
+  await userEvent.click(screen.getByRole("button", { name: /Panel child/ }), {
+    modifiers: ["Control"],
+  });
+  expect(sessionPanelStore.getState().layout).toBe(layout);
+  expect(screen.router?.state.location.pathname).toBe(`/local/${projection.thread.id}`);
+});
+
+it("drags a Lineage row into a panel and closes the Lineage popover as the drag starts", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const environmentId = EnvironmentId.make("local");
+  const parentRef = scopeThreadRef(environmentId, projection.thread.id);
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("drag-child"),
+        nativeTaskRef: null,
+        prompt: "Inspect the change",
+        title: "Drag child",
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: null,
+        completedAt: projection.thread.updatedAt,
+        updatedAt: projection.thread.updatedAt,
+      },
+    ],
+  };
+  using _bridge = stubGlobal("desktopBridge", {});
+  sessionPanelStore.getState().setEnabled(true);
+  sessionPanelStore.getState().openSession(parentRef, "panel");
+  await using screen = await render(
+    <>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={projection.thread.id}
+        showLineage
+        showSideChats
+      />
+      <section
+        data-session-panel-drop="drop-panel"
+        style={{ position: "fixed", left: 100, top: 600, width: 200, height: 200, zIndex: 100 }}
+      />
+    </>,
+    { router: `/local/${projection.thread.id}` },
+  );
+  const panel = screen.container.querySelector<HTMLElement>("[data-session-panel-drop]")!;
+  const received: unknown[] = [];
+  panel.addEventListener(SESSION_PANEL_DROP_EVENT, (event) =>
+    received.push((event as CustomEvent).detail),
+  );
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  const child = screen.getByRole("button", { name: /Drag child/ });
+  const pointer = (type: string, x: number, y: number) =>
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: x,
+      clientY: y,
+    });
+  await act(() => useRightPanelStore.getState().setThreadPanelOpen(parentRef, "popover", true));
+  const bounds = child.element().getBoundingClientRect();
+  await act(() => {
+    child.element().dispatchEvent(pointer("pointerdown", bounds.x + 10, bounds.y + 10));
+    document.dispatchEvent(pointer("pointermove", 180, 650));
+    document.dispatchEvent(pointer("pointermove", 200, 700));
+  });
+  expect(
+    selectThreadPanelOpen(
+      useRightPanelStore.getState().threadPanelVisibilityByThreadKey,
+      parentRef,
+      "popover",
+    ),
+  ).toBe(false);
+  await act(() => document.dispatchEvent(pointer("pointerup", 200, 700)));
+  expect(received).toEqual([
+    {
+      threadRef: scopeThreadRef(environmentId, ThreadId.make("drag-child")),
+      target: { groupId: "drop-panel", side: "center" },
+    },
+  ]);
+  expect(screen.router?.state.location.pathname).toBe(`/local/${projection.thread.id}`);
+});
+
+it("stars a sub-agent from Lineage by pinning it, and unstars it without a confirm", async () => {
+  setup();
+  state.commandSucceeds = true;
+  // With no dialog host the generic unpin confirm refuses, so an unpin proves it was skipped.
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, confirmThreadUnpin: true });
+  const projection = makeThreadProjectionFixture();
+  const childId = ThreadId.make("starred-child");
+  const environmentId = EnvironmentId.make("local");
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: childId,
+        nativeTaskRef: null,
+        prompt: "Inspect the change",
+        title: "Star child",
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: null,
+        completedAt: projection.thread.updatedAt,
+        updatedAt: projection.thread.updatedAt,
+      },
+    ],
+  };
+  const panel = () => (
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />
+  );
+  await using screen = await render(panel());
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  const star = screen.getByRole("button", { name: "Star in sidebar", exact: true });
+  await expect.element(star).toHaveAttribute("aria-pressed", "false");
+  // The action reveals on hover, like Stop.
+  await userEvent.hover(screen.getByRole("button", { name: /Star child/ }));
+  await star.click();
+  const sent = (command: unknown) =>
+    expect(state.dispatched).toContainEqual({
+      command,
+      request: expect.objectContaining({
+        environmentId,
+        input: expect.objectContaining({ threadId: childId }),
+      }),
+    });
+  await vi.waitFor(() => sent(threadEnvironment.pin));
+
+  // The pin reaches the shell, so the child now reads as starred.
+  state.relatedShells = [
+    {
+      ...projection.thread,
+      id: childId,
+      title: "Star child",
+      pinnedAt: projection.thread.updatedAt,
+      lineage: {
+        parentThreadId: projection.thread.id,
+        rootThreadId: projection.thread.id,
+        relationshipToParent: "subagent",
+      },
+    },
+  ];
+  await screen.rerender(panel());
+  await expect.element(star).toHaveAttribute("aria-pressed", "true");
+  await userEvent.hover(screen.getByRole("button", { name: /Star child/ }));
+  await star.click();
+  await vi.waitFor(() => sent(threadEnvironment.unpin));
 });
 
 it("shows a lineage thread's full title in its tooltip", async () => {

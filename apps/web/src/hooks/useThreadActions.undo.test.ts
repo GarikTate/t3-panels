@@ -65,6 +65,7 @@ const threadShell = vi.hoisted(() => ({
   activeOrderKey: null as string | null,
   unsettledAt: null as string | null,
   snoozedUntil: null as string | null,
+  lineage: { relationshipToParent: null as "subagent" | null },
   projectId: "project",
   environmentId: "undo-env",
   session: null,
@@ -127,6 +128,7 @@ beforeEach(() => {
   threadShell.activeOrderKey = null;
   threadShell.unsettledAt = null;
   threadShell.snoozedUntil = null;
+  threadShell.lineage.relationshipToParent = null;
   shellLoaded.current = true;
 });
 afterEach(() => {
@@ -288,6 +290,22 @@ describe("delete navigation", () => {
 });
 
 describe("settle and snooze Undo", () => {
+  it("says a starred sub-agent was unstarred when settling or unpinning it", async () => {
+    threadShell.lineage.relationshipToParent = "subagent";
+    threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
+    const actions = useThreadActions();
+    await actions.settleThread(target);
+    expect(useThreadUndoNotice.getState().notice).toMatchObject({
+      action: "Settled",
+      shownAction: "Settled and unstarred",
+    });
+    await actions.unpinThread(target);
+    expect(useThreadUndoNotice.getState().notice).toMatchObject({
+      action: "Unpinned",
+      shownAction: "Unstarred",
+    });
+  });
+
   it("un-settles from the notice and expires the Undo after a manual un-settle", async () => {
     const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
     const actions = useThreadActions();

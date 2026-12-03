@@ -39,6 +39,8 @@ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
+import { UpstreamReleaseNotice } from "../../upstreamRelease/UpstreamReleaseNotice";
+import { isElectron as isDesktopApp } from "../../env";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -307,6 +309,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </>
       )}
       <SidebarThreadUndoNotice />
+      {/* Fork-only: the desktop build checks GitHub; tests and hosted web stay off the network.
+          Placed before the update pill, which pushes itself to the far right (ml-auto). */}
+      {isDesktopApp ? <UpstreamReleaseNotice /> : null}
       <SidebarUpdatePill />
     </SidebarMenu>
   );

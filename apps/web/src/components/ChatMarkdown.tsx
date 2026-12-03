@@ -150,6 +150,7 @@ import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
+import { openMarkdownFileLink } from "../markdownReading/openMarkdownLink";
 import { useOpenIssueLink } from "../lib/openIssueLink";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
@@ -955,16 +956,15 @@ function useChatMarkdownState(
       projects.find(
         (project) => project.environmentId === environmentId && project.id === shell?.projectId,
       )?.workspaceRoot;
-    const openAt = (path: string) =>
-      useRightPanelStore
-        .getState()
-        .openFile(
-          threadRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+    const openAt = (path: string) => {
+      const target =
+        cwd && panelRoot !== undefined && cwd !== panelRoot
+          ? resolveWorkspaceFilePath(path, cwd)
+          : path;
+      // T3 Panels .33: Markdown opens in its own window or its own panel.
+      if (openMarkdownFileLink(threadRef, target, fileLinkMeta.line)) return;
+      useRightPanelStore.getState().openFile(threadRef, target, fileLinkMeta.line);
+    };
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||

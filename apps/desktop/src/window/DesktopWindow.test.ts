@@ -47,7 +47,7 @@ import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
+import { MENU_ACTION_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
@@ -856,6 +856,35 @@ describe("DesktopWindow", () => {
         assert.deepEqual(previewZoomReapplies, [0.5, 0, -0.5]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "delivers menu actions and capture events to the main window while a pop-out has focus",
+    () =>
+      Effect.gen(function* () {
+        const main = makeFakeBrowserWindow();
+        const popOut = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const layer = layerTest({
+          window: main.window,
+          createCount,
+          mainWindow,
+          focusedWindow: popOut.window,
+        });
+        yield* Effect.gen(function* () {
+          const windows = yield* DesktopWindow.DesktopWindow;
+          yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          main.windowListeners.get("ready-to-show")?.();
+          yield* windows.dispatchMenuAction("open-settings");
+          yield* windows.dispatchSnapShotEvent({ type: "started", id: captureOne });
+          assert.deepEqual(main.send.mock.calls, [
+            [MENU_ACTION_CHANNEL, "open-settings"],
+            [SNAP_SHOT_EVENT_CHANNEL, { type: "started", id: captureOne }],
+          ]);
+          assert.equal(popOut.send.mock.calls.length, 0);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("routes menu commands to the main window even when a popup has focus", () =>

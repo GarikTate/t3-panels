@@ -63,6 +63,9 @@ import { readProject } from "../state/entities";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+import { isPopOutWindow } from "../popOut/popOutBridge";
+import { PopOutShell } from "../popOut/PopOutShell";
+import { rememberComponentStack, useRecordRootCrash } from "../crashLog/rootCrashLog";
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
@@ -98,6 +101,7 @@ export const Route = createRootRoute({
       void configureClientTracing();
     }
     if (
+      !isPopOutWindow() &&
       authGateState.status === "authenticated" &&
       getDesktopSnapShotBridge() &&
       shouldResumeSnapShotSetupOnStartup() &&
@@ -111,6 +115,7 @@ export const Route = createRootRoute({
   },
   component: RootRouteView,
   errorComponent: RootRouteErrorView,
+  onCatch: rememberComponentStack,
   notFoundComponent: RootRouteNotFoundView,
   head: () => ({
     meta: [{ name: "title", content: APP_DISPLAY_NAME }],
@@ -187,6 +192,7 @@ function RootRouteBranch() {
   if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
     return <Outlet />;
   }
+  if (isPopOutWindow()) return <PopOutShell />;
 
   // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
   // first-run gate and the event router, whose first navigation would leave the page.
@@ -257,6 +263,7 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
   // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
   const pathname = useLocation({ select: (location) => location.pathname });
   const report = errorReport(error, pathname);
+  useRecordRootCrash(error, pathname);
 
   return (
     <StandalonePage>

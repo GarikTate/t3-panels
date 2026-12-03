@@ -45,6 +45,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -74,6 +75,9 @@ import { buildUnavailableProviderSnapshot } from "../provider/unavailableProvide
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -4182,12 +4186,18 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: (threadId) =>
                 Effect.succeed(threadId === boundThreadId ? boundThread : null),
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
             }),
             ServerSettings.layerTest(),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-              list: () => Effect.succeed([]),
-            }),
+            // The fork checks a new task's model against the registered providers.
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: saved.modelSelection.instanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: saved.modelSelection.model,
+              }),
+            ]),
+            adapterRegistryLayer([saved.modelSelection.instanceId]),
             Layer.mock(ProjectService.ProjectService)({
               getById: (id) =>
                 Effect.succeedSome({
@@ -4400,6 +4410,161 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.equal(updated.webhookUrl, undefined);
       }),
     );
+
+    /** The real scheduled task service under MCP; each archive is recorded, then fails or not. */
+    const deleting = (
+      switchOn: boolean,
+      archives: Ref.Ref<ReadonlyArray<string>>,
+      archiveFails = true,
+    ) => {
+      const shared = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        ServerSettings.layerTest({ t3PanelsScheduled: switchOn }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed({ archivedAt: null } as never),
+          getThreadRecords: (threadId) =>
+            Effect.succeed({
+              thread: {
+                id: threadId,
+                projectId,
+                archivedAt: null,
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+              },
+              runs: [],
+            } as never),
+          dispatch: (command) =>
+            Ref.update(archives, (ids) => [
+              ...ids,
+              "threadId" in command ? command.threadId : "",
+            ]).pipe(
+              Effect.andThen(
+                archiveFails
+                  ? Effect.die(new Error("archive failed"))
+                  : Effect.succeed({} as never),
+              ),
+            ),
+        }),
+      );
+      const scheduled = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            shared,
+            ManagedPolicy.layerTest(),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+          ),
+        ),
+      );
+      return Layer.merge(
+        scheduled,
+        layerOrchestratorService.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              shared,
+              scheduled,
+              Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+                list: () => Effect.succeed([]),
+              }),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            ),
+          ),
+        ),
+      );
+    };
+    const deleteThroughMcp = (
+      switchOn: boolean,
+      options: { readonly runs?: ReadonlyArray<string>; readonly caller?: string } = {},
+    ) =>
+      Effect.gen(function* () {
+        const runs = options.runs ?? ["thread:run"];
+        const archives = yield* Ref.make<ReadonlyArray<string>>([]);
+        const result = yield* Effect.gen(function* () {
+          const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const sql = yield* SqlClient.SqlClient;
+          const { task: saved } = yield* scheduled.upsert({
+            ...task({ id: ScheduledTaskId.make("scheduled-task:deleted") }),
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            threadMode: "new_thread",
+          });
+          for (const [index, runId] of runs.entries()) {
+            yield* sql`
+              INSERT INTO orchestration_command_receipts
+                (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+              VALUES (${`scheduled-task:${saved.id}:${1731700000000 + index}:scheduled`}, 'thread', ${runId},
+                'thread.create', '2026-11-01T00:00:00.000Z', ${index + 1}, 'accepted', NULL)
+            `;
+            yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+              thread_id: runId,
+              project_id: projectId,
+              title: "Run",
+              default_provider: "codex",
+              runtime_mode: "approval-required",
+              interaction_mode: "default",
+              created_at: "2026-11-01T00:00:00.000Z",
+              updated_at: "2026-11-01T00:00:00.000Z",
+              payload_json: "{}",
+            })}`;
+          }
+          const scope: McpInvocationScope =
+            options.caller === undefined
+              ? supervisedClient
+              : {
+                  ...supervisedClient,
+                  thread: {
+                    threadId: ThreadId.make(options.caller),
+                    providerSessionId: "provider-session:scheduled-run",
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                  },
+                  client: undefined,
+                };
+          const deleted = yield* Effect.result(
+            mcp.deleteScheduledTask(scope, { scheduledTaskId: saved.id }),
+          );
+          return { deleted, remaining: (yield* scheduled.list()).tasks };
+        }).pipe(Effect.provide(deleting(switchOn, archives, options.caller === undefined)));
+        return { ...result, archives: yield* Ref.get(archives) };
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+    it.effect("delete_scheduled_task with the switch off archives nothing", () =>
+      Effect.gen(function* () {
+        const { deleted, archives } = yield* deleteThroughMcp(false);
+        assert.isTrue(Result.isSuccess(deleted));
+        assert.deepEqual(archives, []);
+      }),
+    );
+
+    it.effect("delete_scheduled_task reports a failed archive as an orchestration error", () =>
+      Effect.gen(function* () {
+        const { deleted, archives } = yield* deleteThroughMcp(true);
+        assert.deepEqual(archives, ["thread:run"]);
+        assert.isTrue(Result.isFailure(deleted));
+        if (!Result.isFailure(deleted)) return;
+        assert.equal(deleted.failure.code, "orchestration_error");
+        assert.include(deleted.failure.message, "The task is paused, not deleted.");
+      }),
+    );
+
+    it.effect("a run deleting its own task keeps its own thread and archives the others", () =>
+      Effect.gen(function* () {
+        const { deleted, archives, remaining } = yield* deleteThroughMcp(true, {
+          runs: ["thread:run-self", "thread:run-other"],
+          caller: "thread:run-self",
+        });
+        assert.isTrue(Result.isSuccess(deleted));
+        assert.deepEqual(archives, ["thread:run-other"]);
+        assert.deepEqual(remaining, []);
+      }),
+    );
   });
 
   describe("the base branch of an unbound scheduled task", () => {
@@ -4458,16 +4623,34 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeCrypto.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: () => Effect.succeed(null),
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
             }),
             ServerSettings.layerTest(
               defaults.environment === undefined
                 ? {}
                 : { defaultModelSelection: defaults.environment },
             ),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-              list: () => Effect.succeed([]),
-            }),
+            // The fork checks a task's model against the registered providers.
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: existing.modelSelection.instanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: existing.modelSelection.model,
+              }),
+              ...(defaults.environment === undefined
+                ? []
+                : [
+                    providerSnapshot({
+                      instanceId: defaults.environment.instanceId,
+                      driver: ProviderDriverKind.make("claudeAgent"),
+                      model: defaults.environment.model,
+                    }),
+                  ]),
+            ]),
+            adapterRegistryLayer([
+              existing.modelSelection.instanceId,
+              ...(defaults.environment === undefined ? [] : [defaults.environment.instanceId]),
+            ]),
             Layer.mock(ProjectService.ProjectService)({
               getById: () =>
                 Effect.succeedSome({
@@ -4507,7 +4690,12 @@ describe("OrchestratorMcpService provider resolution", () => {
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.provide(service(masterRepository, saved)),
         );
-        yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          workspaceStrategy: { type: "worktree" },
+        });
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef: "origin/master", startFromOrigin: true },
         ]);
@@ -4600,35 +4788,33 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
-    it.effect(
-      "refuses unbinding into fresh sessions in one call, which would keep the thread",
-      () =>
-        Effect.gen(function* () {
-          const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
-          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-            Effect.provide(
-              service(
-                masterRepository,
-                yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
-                {
-                  ...existing,
-                  threadId: ThreadId.make("thread:scheduled-base"),
-                  threadMode: "continue",
-                },
-                inputs,
-              ),
+    it.effect("unbinds into fresh sessions in one call", () =>
+      Effect.gen(function* () {
+        const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            service(
+              masterRepository,
+              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+              {
+                ...existing,
+                threadId: ThreadId.make("thread:scheduled-base"),
+                threadMode: "continue",
+              },
+              inputs,
             ),
-          );
-          const refused = yield* mcp
-            .updateScheduledTask(client, {
-              scheduledTaskId: existing.id,
-              bindToCurrentThread: false,
-              freshSession: true,
-            })
-            .pipe(Effect.flip);
-          assert.include(refused.message, "first unbind it");
-          assert.deepEqual(yield* Ref.get(inputs), []);
-        }),
+          ),
+        );
+        yield* mcp.updateScheduledTask(client, {
+          scheduledTaskId: existing.id,
+          bindToCurrentThread: false,
+          freshSession: true,
+        });
+        assert.deepEqual(
+          (yield* Ref.get(inputs)).map((input) => input.threadMode),
+          ["fresh_session"],
+        );
+      }),
     );
 
     it.effect("follows the default branch when a task is unbound from its thread", () =>
@@ -4646,6 +4832,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         yield* mcp.updateScheduledTask(client, {
           scheduledTaskId: existing.id,
           bindToCurrentThread: false,
+          workspaceStrategy: { type: "worktree" },
         });
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef: "origin/master", startFromOrigin: true },
@@ -4761,7 +4948,12 @@ describe("OrchestratorMcpService provider resolution", () => {
             ),
           ),
         );
-        yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          prompt: "Check the build",
+          schedule,
+          workspaceStrategy: { type: "worktree" },
+        });
         assert.deepEqual(yield* Ref.get(saved), [
           { type: "worktree", baseRef, startFromOrigin: true },
         ]);

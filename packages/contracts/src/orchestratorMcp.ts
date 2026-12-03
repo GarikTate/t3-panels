@@ -26,6 +26,7 @@ import {
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
+import { ScheduledTaskEffectiveConfigFields, scheduleConfigInputFields } from "./scheduleConfig.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
   ThreadLinkedPullRequest,
@@ -728,18 +729,29 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   schedule: OrchestratorMcpSchedule,
   title: Schema.optional(OrchestratorMcpTitle),
   enabled: Schema.optional(Schema.Boolean.annotate({ description: "Default true." })),
+  threadMode: Schema.optional(
+    Schema.Literals(["new_thread", "continue"]).annotate({
+      description:
+        "new_thread: a new session each run. continue: runs post into one chat and keep its memory.",
+    }),
+  ),
+  destinationThreadId: Schema.optional(
+    ThreadId.annotate({
+      description: "The chat a continue task posts into. Default: this chat; on update, unchanged.",
+    }),
+  ),
   bindToCurrentThread: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Post here, else new thread per run. Unset: true in own project, else false; updates keep it.",
+        "Deprecated: use threadMode. Post here, else new thread per run. Unset: true in own project, else false; updates keep it.",
     }),
   ),
   freshSession: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Runs share one thread but each starts a fresh session. Unbound: the first run makes the thread.",
+      description: "One chat, fresh session each run (prefer threadMode).",
     }),
   ),
+  ...scheduleConfigInputFields(OrchestratorMcpTarget),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -747,6 +759,12 @@ export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTas
 /** `schedule_task` creates a task, or updates one when `scheduledTaskId` is given. */
 export const OrchestratorMcpSaveScheduledTaskInput = Schema.Struct({
   ...OrchestratorMcpScheduleTaskInput.fields,
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description:
+        "Default: your thread's project (required outside a thread); on update, unchanged.",
+    }),
+  ),
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   prompt: Schema.optional(OrchestratorMcpPrompt),
   schedule: Schema.optional(OrchestratorMcpSchedule),
@@ -762,6 +780,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   projectId: ProjectId,
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
+  ...ScheduledTaskEffectiveConfigFields,
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
@@ -804,8 +823,12 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   schedule: Schema.optional(OrchestratorMcpSchedule),
   enabled: Schema.optional(Schema.Boolean),
+  projectId: Schema.optional(ProjectId),
+  threadMode: Schema.optional(Schema.Literals(["new_thread", "continue"])),
+  destinationThreadId: Schema.optional(ThreadId),
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
+  ...scheduleConfigInputFields(OrchestratorMcpTarget),
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

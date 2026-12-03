@@ -20,6 +20,11 @@ import { msg } from "gt-react";
 
 import { pickSnoozePreset, resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
+  applyRunChatListMenuAction,
+  isRunChatListMenuId,
+  runChatListMenuItems,
+} from "../scheduledSection/runChatListMenu";
+import {
   buildThreadActionMenuItems,
   isThreadTriageAction,
   threadActionRequiresOperate,
@@ -28,6 +33,7 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { useSetSubagentStarred } from "../starredSubagents/useSetSubagentStarred";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadEnvironment } from "../state/threads";
@@ -40,6 +46,8 @@ import {
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { canOpenThreadInPopOut, openThreadInPopOut } from "../popOut/openInPopOut";
+import { isPopOutWindow } from "../popOut/popOutBridge";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
@@ -95,6 +103,7 @@ export function useThreadActionMenu(input: {
     markThreadUnread,
     turnThreadIntoProject,
   } = useThreadActions();
+  const setSubagentStarred = useSetSubagentStarred();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -152,6 +161,9 @@ export function useThreadActionMenu(input: {
       snoozePresets,
       canShareWithGuest,
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      isSubagent: thread.lineage.relationshipToParent === "subagent",
+      canOpenInNewWindow: canOpenThreadInPopOut(threadRef),
+      navigationAllowed: !isPopOutWindow(),
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -195,6 +207,9 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "open-in-new-window":
+          await openThreadInPopOut(threadRef);
+          return;
         case "find":
           onFind?.(threadRef);
           return;
@@ -239,14 +254,17 @@ export function useThreadActionMenu(input: {
           await reportFailure(m(msg("Failed to wake thread")), () => unsnoozeThread(threadRef));
           return;
         case "pin":
-          await reportFailure(m(msg("Failed to pin thread")), () => pinThread(threadRef));
+        case "unpin":
+          if (thread.lineage.relationshipToParent === "subagent") {
+            await setSubagentStarred(threadRef, action === "pin");
+          } else if (action === "pin") {
+            await reportFailure(m(msg("Failed to pin thread")), () => pinThread(threadRef));
+          } else {
+            await reportFailure(m(msg("Failed to unpin thread")), () =>
+              confirmAndUnpinThread(threadRef),
+            );
+          }
           return;
-        case "unpin": {
-          await reportFailure(m(msg("Failed to unpin thread")), () =>
-            confirmAndUnpinThread(threadRef),
-          );
-          return;
-        }
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
@@ -383,8 +401,14 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      const clicked = await settlePromise(() => api.contextMenu.show(menu.items, position, source));
+      const clicked = await settlePromise(() =>
+        api.contextMenu.show([...runChatListMenuItems(threadRef), ...menu.items], position, source),
+      );
       if (clicked._tag === "Failure" || clicked.value === null) return;
+      if (isRunChatListMenuId(clicked.value)) {
+        await applyRunChatListMenuAction(threadRef, clicked.value);
+        return;
+      }
       await menu.run(clicked.value);
     })();
   };

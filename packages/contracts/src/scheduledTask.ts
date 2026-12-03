@@ -290,6 +290,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   projectId: ProjectId,
   /** Omitted or null: keep the stored thread, which a first run may have bound since the form opened. */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** A null `threadId` keeps the stored thread; this unbinds it instead. */
+  clearThread: Schema.optional(Schema.Literal(true)),
   /** True with no `threadId`: the user cleared the thread, so the next run starts one. */
   unbindThread: Schema.optional(Schema.Boolean),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */

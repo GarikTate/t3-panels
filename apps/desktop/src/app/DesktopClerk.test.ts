@@ -42,6 +42,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
+import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
@@ -49,6 +50,13 @@ import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
 const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
   setRendererReady: () => Effect.void,
+});
+const ignoreSessionLinks = DesktopAppActivation.DesktopAppActivation.of({
+  isPending: () => Effect.succeed(false),
+  start: Effect.void,
+  setRendererReady: () => Effect.void,
+  complete: () => Effect.void,
+  receiveSessionLink: () => Effect.void,
 });
 
 const layerDesktopClerk = (
@@ -112,6 +120,55 @@ const layerDesktopClerk = (
 };
 
 describe("DesktopClerk", () => {
+  it.effect.each([
+    "startup",
+    "early-second-instance",
+    "second-instance",
+    "early-open-url",
+    "open-url",
+  ] as const)("delivers a native session through the existing activation path: %s", (entry) => {
+    storageMock.mockReturnValue(storageAdapter);
+    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const received: string[] = [];
+    const link = "archy-t3://v2/local/thread-1";
+    const delivered = Promise.withResolvers<void>();
+    const openEvent = { preventDefault: vi.fn() };
+    const electronApp = {
+      on: (name: string, listener: (...args: unknown[]) => void) =>
+        Effect.sync(() => {
+          listeners.set(name, listener);
+        }),
+    } as unknown as ElectronApp.ElectronApp["Service"];
+    return Effect.gen(function* () {
+      const clerk = yield* DesktopClerk.DesktopClerk;
+      if (entry === "early-second-instance") listeners.get("second-instance")?.({}, ["t3", link]);
+      if (entry === "early-open-url") listeners.get("open-url")?.(openEvent, link);
+      yield* clerk.configure;
+      if (entry === "second-instance") listeners.get("second-instance")!({}, ["t3", link]);
+      if (entry === "open-url") listeners.get("open-url")!(openEvent, link);
+      // Assert synchronous routing, before awaiting any async delivery.
+      assert.deepEqual(received, [link]);
+      yield* Effect.promise(() => delivered.promise);
+      if (entry.includes("open-url")) assert.equal(openEvent.preventDefault.mock.calls.length, 1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
+      Effect.provideService(HostProcess.Arguments, entry === "startup" ? ["t3", link] : ["t3"]),
+      Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronWindow.ElectronWindow, {
+        currentMainOrFirst: Effect.succeedNone,
+      } as unknown as ElectronWindow.ElectronWindow["Service"]),
+      Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+      Effect.provideService(DesktopAppActivation.DesktopAppActivation, {
+        receiveSessionLink: (href: string) =>
+          Effect.sync(() => {
+            received.push(href);
+            delivered.resolve();
+          }),
+      } as unknown as DesktopAppActivation.DesktopAppActivation["Service"]),
+    );
+  });
   beforeEach(() => {
     createClerkBridgeMock.mockReset();
     requestSingleInstanceLockMock.mockReset().mockReturnValue(true);
@@ -123,25 +180,25 @@ describe("DesktopClerk", () => {
       name: "packaged macOS",
       isDevelopment: false,
       platform: "darwin" as const,
-      userData: "/tmp/app-data/t3code-v2",
+      userData: "/tmp/app-data/t3-panels",
     },
     {
       name: "packaged Linux",
       isDevelopment: false,
       platform: "linux" as const,
-      userData: "/tmp/app-data/t3code-v2",
+      userData: "/tmp/app-data/t3-panels",
     },
     {
       name: "packaged Windows",
       isDevelopment: false,
       platform: "win32" as const,
-      userData: "/tmp/app-data/t3code-v2",
+      userData: "/tmp/app-data/t3-panels",
     },
     {
       name: "development",
       isDevelopment: true,
       platform: "win32" as const,
-      userData: "/tmp/app-data/t3code-dev",
+      userData: "/tmp/app-data/t3-panels-dev",
     },
   ])(
     "creates the bridge before startup can yield to the event loop ($name)",
@@ -172,6 +229,11 @@ describe("DesktopClerk", () => {
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
       ]);
       assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
+      // T3 Connect sign-in returns through this scheme, so the fork owns the official handler.
+      assert.deepEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.renderer, {
+        scheme: isDevelopment ? "t3code-dev" : "t3code",
+        host: "app",
+      });
     },
   );
 
@@ -221,6 +283,7 @@ describe("DesktopClerk", () => {
         assert.strictEqual(yield* Effect.promise(() => revealed.promise), window);
       }).pipe(
         Effect.scoped,
+        Effect.provideService(DesktopAppActivation.DesktopAppActivation, ignoreSessionLinks),
         Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
@@ -260,6 +323,7 @@ describe("DesktopClerk", () => {
       assert.deepEqual(received, [launchPair, first, second, later]);
     }).pipe(
       Effect.scoped,
+      Effect.provideService(DesktopAppActivation.DesktopAppActivation, ignoreSessionLinks),
       Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
       Effect.provideService(
@@ -300,7 +364,7 @@ describe("DesktopClerk", () => {
 
         assert.isTrue(Exit.hasInterrupts(exit));
         assert.deepEqual(events, [
-          "setPath:userData:/tmp/app-data/t3code-v2",
+          "setPath:userData:/tmp/app-data/t3-panels",
           "requestSingleInstanceLock",
           "quit",
         ]);
@@ -349,6 +413,7 @@ it.effect(
       assert.equal(event.preventDefault.mock.calls.length, 1);
     }).pipe(
       Effect.scoped,
+      Effect.provideService(DesktopAppActivation.DesktopAppActivation, ignoreSessionLinks),
       Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
       Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
@@ -431,6 +496,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
         assert.strictEqual(delivery?.flowId, request.flowId);
         assert.strictEqual(delivery?.returnUrl, request.returnUrl);
       }).pipe(
+        Effect.provideService(DesktopAppActivation.DesktopAppActivation, ignoreSessionLinks),
         Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, shell, listeners)),
         Effect.provideService(HostProcess.Arguments, entry === "startup" ? ["t3", link] : ["t3"]),
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
@@ -482,6 +548,7 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         pairLink,
       ]);
     }).pipe(
+      Effect.provideService(DesktopAppActivation.DesktopAppActivation, ignoreSessionLinks),
       Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
       Effect.provideService(HostProcess.Arguments, ["t3"]),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),

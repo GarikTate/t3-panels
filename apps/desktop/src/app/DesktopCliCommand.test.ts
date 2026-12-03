@@ -94,6 +94,23 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
 };
 
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
+  it.effect("leaves Windows PATH and global commands untouched on fork first launch", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const { registry, spawner } = fakePowerShell("C:\\existing\\bin");
+      const command = yield* commandIn({ home, platform: "win32" }, spawner);
+      yield* command.installOnFirstLaunch;
+      expect(registry.path).toBe("C:\\existing\\bin");
+      expect(registry.writes).toBe(0);
+      expect(yield* fs.exists(path.join(home, ".t3", "bin", "t3.cmd"))).toBe(false);
+      expect(yield* fs.exists(path.join(home, ".t3", "userdata", "cli-command-first-launch"))).toBe(
+        false,
+      );
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
@@ -110,7 +127,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         launcherPath: null,
       });
       yield* command.installOnFirstLaunch;
-      expect((yield* command.state).installedPath).toBe(link);
+      expect((yield* command.state).installedPath).toBeNull();
       const installed = yield* command.install;
       expect(installed.installedPath).toBe(link);
       expect(installed.launcherPath).toBe(path.join(home, ".t3", "bin", "t3"));

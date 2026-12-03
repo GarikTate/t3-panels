@@ -30,7 +30,11 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { type EnvironmentShellState, makeEnvironmentShellState } from "./shell.ts";
+import {
+  type EnvironmentShellState,
+  makeEnvironmentShellState,
+  reloadEnvironmentShell,
+} from "./shell.ts";
 import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 import { v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
@@ -1372,6 +1376,29 @@ describe("environment shell cold start", () => {
         });
       }
     }),
+  );
+
+  it.effect(
+    "reloadEnvironmentShell drops the resume origin and bumps the generation (G8, J1)",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeColdStart(RECENT_ORIGIN);
+        const resume = yield* Queue.take(h.subscriptions);
+        expect(resume.input).toMatchObject({ afterSequence: CACHED_SEQUENCE });
+        yield* Queue.offer(resume.events, { kind: "synchronized" });
+        const before = (yield* h.liveAt(CACHED_SEQUENCE)).generation;
+        expect(yield* Ref.get(h.httpLoads)).toBe(0);
+
+        expect(yield* reloadEnvironmentShell(TARGET.environmentId)).toBe(true);
+        const reload = yield* Queue.take(h.subscriptions);
+        expect(reload.input).toMatchObject({ afterSequence: HTTP_SEQUENCE });
+        expect(yield* Ref.get(h.httpLoads)).toBe(1);
+        yield* Queue.offer(reload.events, { kind: "synchronized" });
+        expect((yield* h.liveAt(HTTP_SEQUENCE)).generation).toBeGreaterThan(before);
+        expect(yield* reloadEnvironmentShell(EnvironmentId.make("environment-unknown"))).toBe(
+          false,
+        );
+      }),
   );
 
   it.effect.each([

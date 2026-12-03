@@ -432,6 +432,7 @@ export interface ChatComposerProps {
   respondingRequestIds: RuntimeRequestId[];
 
   runtimeMode: RuntimeMode;
+  copyLinkThreadRef: ScopedThreadRef | null;
   defaultRuntimeMode?: RuntimeMode;
 
   lockedProvider: ProviderDriverKind | null;
@@ -2721,6 +2722,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
+        copyLinkThreadRef={props.copyLinkThreadRef}
         defaultRuntimeMode={props.defaultRuntimeMode}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}

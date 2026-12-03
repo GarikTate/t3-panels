@@ -17,6 +17,7 @@ import { AsyncResult } from "effect/reactivity";
 
 import { resolveAssetUrl } from "~/assets/assetUrls";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
+import { forwardPreviewToMainWindow, isPopOutWindow } from "~/popOut/popOutBridge";
 import {
   applyPreviewServerSnapshot,
   readThreadPreviewState,
@@ -65,6 +66,10 @@ export async function openUrlInPreview<E>(input: {
   readonly profileId?: PreviewOpenInput["profileId"];
   readonly background?: boolean;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
+  if (isPopOutWindow()) {
+    await forwardPreviewToMainWindow(input.threadRef, input.url);
+    return AsyncResult.success(undefined);
+  }
   // Read before any await: a side chat pane that unmounts meanwhile drops its host mapping.
   const threadRef = rightPanelHostRef(input.threadRef);
   const defaults = await resolveBrowserDefaults().catch(

@@ -460,6 +460,15 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import {
+  ScheduledTaskListRunThreadsInput,
+  ScheduledTaskListRunThreadsResult,
+} from "./scheduledTaskRunThreads.ts";
+import {
+  ScheduledRunChatListInput,
+  ScheduledRunOwnershipInput,
+  ScheduledRunOwnershipResult,
+} from "./scheduledRunOwnership.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -665,6 +674,9 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  scheduledTasksListRunThreads: "scheduledTasks.listRunThreads",
+  scheduledTasksRunOwnership: "scheduledTasks.runOwnership",
+  scheduledTasksSetRunChatList: "scheduledTasks.setRunChatList",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2477,6 +2489,23 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsScheduledTasksListRunThreadsRpc = Rpc.make(WS_METHODS.scheduledTasksListRunThreads, {
+  payload: ScheduledTaskListRunThreadsInput,
+  success: ScheduledTaskListRunThreadsResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsScheduledTasksRunOwnershipRpc = Rpc.make(WS_METHODS.scheduledTasksRunOwnership, {
+  payload: ScheduledRunOwnershipInput,
+  success: ScheduledRunOwnershipResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsScheduledTasksSetRunChatListRpc = Rpc.make(WS_METHODS.scheduledTasksSetRunChatList, {
+  payload: ScheduledRunChatListInput,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2599,6 +2628,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsScheduledTasksListRunThreadsRpc,
+  WsScheduledTasksRunOwnershipRpc,
+  WsScheduledTasksSetRunChatListRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

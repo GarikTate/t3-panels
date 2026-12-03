@@ -147,6 +147,7 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { PanelOverlayContext } from "./chat/PanelOverlayContext";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -193,6 +194,7 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { isPreviewSupportedInRuntime, useThreadPreviewState } from "../previewStateStore";
+import { isPopOutWindow } from "../popOut/popOutBridge";
 import { previewRuntimeTabId } from "../browser/previewRuntimeTabId";
 import {
   ThreadPreviewMiniPlayer,
@@ -446,7 +448,7 @@ const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 
-type ChatViewProps =
+type ChatViewProps = { panelPool?: boolean; visible?: boolean } & (
   | {
       environmentId: EnvironmentId;
       threadId: ThreadId;
@@ -467,7 +469,8 @@ type ChatViewProps =
       embedded?: never;
       routeKind: "draft";
       draftId: DraftId;
-    };
+    }
+);
 
 const DismissedFallbackWindowSchema = Schema.NullOr(Schema.String);
 
@@ -484,6 +487,8 @@ export default function ChatView(props: ChatViewProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
+    panelPool = false,
+    visible = true,
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
@@ -768,11 +773,22 @@ export default function ChatView(props: ChatViewProps) {
     window.addEventListener("dragend", clearWorkspaceFileDrag);
     return () => window.removeEventListener("dragend", clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
-  const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const viewportPrefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  const [panelWidth, setPanelWidth] = useState<number | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- panel layout follows its own measured container rather than the desktop window
+  useLayoutEffect(() => {
+    if (!panelPool || !workspaceLayoutElement) return;
+    const measure = () => setPanelWidth(workspaceLayoutElement.clientWidth);
+    measure();
+    return observeResize(workspaceLayoutElement, measure);
+  }, [panelPool, workspaceLayoutElement]);
+  const prefersPlanSidebarSheet = panelPool
+    ? panelWidth === null || panelWidth <= 980
+    : viewportPrefersPlanSidebarSheet;
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -1111,7 +1127,8 @@ export default function ChatView(props: ChatViewProps) {
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
-  const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
+  const browserAvailable =
+    !isPopOutWindow() && (isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser);
   const activeThreadShell = serverThread;
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
@@ -2009,8 +2026,11 @@ export default function ChatView(props: ChatViewProps) {
   const onInterruptStable = useStableCallback(onInterrupt);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
   useEffect(
-    () => (embedded ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
-    [embedded, focusComposerStable],
+    () =>
+      embedded || backgroundThread
+        ? undefined
+        : subscribeSnapShotComposerFocus(focusComposerStable),
+    [embedded, backgroundThread, focusComposerStable],
   );
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
@@ -2296,18 +2316,31 @@ export default function ChatView(props: ChatViewProps) {
     setTimelineAnchor,
   });
 
+  const focusComposerOnThreadOpen = useStableCallback(() => {
+    // Focusing a visible pane must preserve the user's clicked control/caret.
+    if (
+      panelPool &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement
+        .closest("[data-session-panel-key]")
+        ?.getAttribute("data-session-panel-key") === activeThreadKey
+    )
+      return;
+    focusComposerStable();
+  });
   useFocusComposerOnThreadOpen(
     activeThreadRef,
     workspaceLayoutElement,
-    !embedded,
+    !embedded && !backgroundThread,
     terminalUiState.terminalOpen,
-    isCoarsePointer ? ignoreComposerFocus : focusComposerStable,
+    isCoarsePointer ? ignoreComposerFocus : focusComposerOnThreadOpen,
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window focus listener that refocuses the composer after the window regains focus on a fine pointer
   useEffect(() => {
     if (
       embedded ||
+      backgroundThread ||
       !activeThread?.id ||
       terminalUiState.terminalOpen ||
       isMobileViewport ||
@@ -2341,6 +2374,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.id,
     embedded,
     focusComposerStable,
+    backgroundThread,
     isCoarsePointer,
     isMobileViewport,
     terminalUiState.terminalOpen,
@@ -2601,6 +2635,9 @@ export default function ChatView(props: ChatViewProps) {
     showBranchMismatchBanner,
     threadStatusLine,
     shortcuts: threadLifecycleShortcuts,
+    activeThreadSettled,
+    canToggleActiveThreadSettled,
+    toggleActiveThreadSettled,
   } = useThreadLifecycle({
     environmentId,
     routeThreadKey,
@@ -2927,7 +2964,8 @@ export default function ChatView(props: ChatViewProps) {
   const timelineSkills = activeProviderStatus
     ? resolveProviderSkillsForCwd(activeProviderStatus, gitCwd)
     : EMPTY_PROVIDER_SKILLS;
-  const threadFindEnabled = isServerThread && serverConfig?.threadFind === true;
+  const threadFindEnabled =
+    isServerThread && serverConfig?.threadFind === true && !backgroundThread;
   const isThreadFindActive = useThreadFindOpen(activeThreadRef, threadFindEnabled);
   const openThreadFindStable = useStableCallback((threadRef: ScopedThreadRef) => {
     if (threadFindEnabled && scopedThreadKey(threadRef) === activeThreadKey) {
@@ -3011,7 +3049,7 @@ export default function ChatView(props: ChatViewProps) {
     closeActiveRightPanelSurfaceStable,
   ]);
 
-  usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
+  usePasteToFocusComposer(embedded || backgroundThread ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
@@ -3454,7 +3492,7 @@ export default function ChatView(props: ChatViewProps) {
       activeSurfaceId={activeRightPanelSurface?.id ?? null}
       threadRef={activeThreadRef}
       environmentId={activeThread.environmentId}
-      visible={rightPanelOpen}
+      visible={rightPanelOpen && visible}
       composerDraftTarget={composerDraftTarget}
       keybindings={keybindings}
       configuredPreviewUrls={configuredPreviewUrls}
@@ -3526,6 +3564,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
+      contained={panelPool}
       showMaximizeControl={!shouldUsePlanSidebarSheet}
       rightPanelOpen={rightPanelOpen}
       animationsActive={panelAnimationsActive}
@@ -3609,6 +3648,14 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              {...(canToggleActiveThreadSettled
+                ? {
+                    settle: {
+                      settled: activeThreadSettled,
+                      onToggle: () => void toggleActiveThreadSettled(),
+                    },
+                  }
+                : {})}
             />
           </header>
         )}
@@ -3944,6 +3991,7 @@ export default function ChatView(props: ChatViewProps) {
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
+                                copyLinkThreadRef={isServerThread ? activeThreadRef : null}
                                 defaultRuntimeMode={defaultRuntimeMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}
@@ -4223,6 +4271,7 @@ export default function ChatView(props: ChatViewProps) {
 
         {embedded ? null : (
           <ChatTerminalDrawers
+            keepOtherThreadsMounted={!panelPool}
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
             composerHeight={composerReservedHeight}
@@ -4239,6 +4288,8 @@ export default function ChatView(props: ChatViewProps) {
 
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
+          contained={panelPool}
+          visible={visible}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}
           widthStorageKey={`t3code:preview-panel-width:${activeThreadKey}`}
@@ -4311,8 +4362,8 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath={activeThread?.worktreePath ?? null}
         onConfirm={onConfirmRevertStable}
       />
-      {embedded ? null : <LinkPullRequestDialogHost />}
-      <ThreadVisitWatermark threadRef={routeThreadRef} />
+      {embedded || panelPool ? null : <LinkPullRequestDialogHost />}
+      {visible ? <ThreadVisitWatermark threadRef={routeThreadRef} /> : null}
       <ExpandedImageDialogHost threadKey={routeThreadKey} />
     </div>
   );
@@ -4323,7 +4374,11 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <PanelOverlayContext
+        value={panelPool ? { container: workspaceLayoutElement, visible } : null}
+      >
+        {content}
+      </PanelOverlayContext>
     </FileMetadataThreadProvider>
   );
 }

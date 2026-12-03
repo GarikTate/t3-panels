@@ -71,6 +71,15 @@ describe("threadRoutes", () => {
     expect(isThreadRoutePathname(router.state.location.pathname, ref)).toBe(false);
   });
 
+  it("matches a thread id with ':' whether the pathname keeps it encoded or not", () => {
+    const ref = scopeThreadRef("env-1" as never, ThreadId.make("mcp:launch:2aacb852"));
+
+    expect(isThreadRoutePathname("/env-1/mcp:launch:2aacb852", ref)).toBe(true);
+    expect(isThreadRoutePathname("/env-1/mcp%3Alaunch%3A2aacb852", ref)).toBe(true);
+    expect(isThreadRoutePathname("/env-1/mcp%3alaunch%3a2aacb852/", ref)).toBe(true);
+    expect(isThreadRoutePathname("/env-1/mcp%3Alaunch%3Aother", ref)).toBe(false);
+  });
+
   it("does not take a linked environment's thread route for a thread this client can open", () => {
     // The layout reads every match's params untyped, as here.
     const params: Record<string, string> = linkedThreadRouteParams({

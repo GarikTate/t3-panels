@@ -1662,6 +1662,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    scheduledTaskRunThreads: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:scheduled-task:run-threads",
+      tag: WS_METHODS.scheduledTasksListRunThreads,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
+    scheduledRunOwnership: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:scheduled-task:run-ownership",
+      tag: WS_METHODS.scheduledTasksRunOwnership,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     workflowsLive,
     workflowsLiveAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -1974,6 +1986,12 @@ export function createServerEnvironmentAtoms<R, E>(
     setScheduledTaskEnabled: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:set-enabled",
       tag: WS_METHODS.scheduledTasksSetEnabled,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    setScheduledRunChatList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:set-run-chat-list",
+      tag: WS_METHODS.scheduledTasksSetRunChatList,
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),

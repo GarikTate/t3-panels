@@ -10,6 +10,7 @@ import * as Queue from "effect/Queue";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeRotatingLogFileWriter } from "../app/DesktopObservability.ts";
+import { makeRendererCrashLog } from "../crashLog/RendererCrashLog.ts";
 
 export interface RendererIdentity {
   readonly surface: "main" | "preview" | "splash" | "picture-in-picture" | "devtools";
@@ -93,6 +94,8 @@ const make = Effect.fn("DesktopRendererHistory.make")(function* () {
       ),
     ),
   );
+
+  const crashLog = yield* makeRendererCrashLog(environment.logDir);
 
   const writeRecord = (record: RendererRecord) =>
     writer.writeText(`${JSON.stringify(record)}\n`).pipe(Effect.ignore);
@@ -211,6 +214,8 @@ const make = Effect.fn("DesktopRendererHistory.make")(function* () {
         active.delete(webContents.id);
         renderer.removeListeners();
       };
+      const detachCrashLog =
+        boundedIdentity.surface === "main" ? crashLog.attach(webContents) : () => {};
       const renderer: TrackedRenderer = {
         webContents,
         identity: boundedIdentity,
@@ -219,6 +224,7 @@ const make = Effect.fn("DesktopRendererHistory.make")(function* () {
         memory: null,
         gone: false,
         removeListeners: () => {
+          detachCrashLog();
           webContents.removeListener("dom-ready", onDomReady);
           webContents.removeListener("devtools-opened", onDevToolsOpened);
           webContents.removeListener("render-process-gone", onGone);

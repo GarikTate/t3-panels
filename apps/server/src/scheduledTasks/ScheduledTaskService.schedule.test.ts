@@ -24,6 +24,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
@@ -32,6 +33,7 @@ it.effect("rejects a stale form save after deletion while preserving explicit-id
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Scheduler.layer,
+      ServerSettings.layerTest(),
       ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -80,6 +82,7 @@ it.effect("preserves a due run when a save only pads the scheduled hour", () =>
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Scheduler.layer,
+      ServerSettings.layerTest(),
       ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -135,6 +138,7 @@ it.effect("keeps the task list order when a toggle or edit rewrites updated_at",
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Scheduler.layer,
+      ServerSettings.layerTest(),
       ManagedPolicy.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -201,6 +205,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       ManagedPolicy.layerTest(),
+      ServerSettings.layerTest(),
       // Capture the poll pass so the test drives each due interval directly.
       Layer.mock(Scheduler.Scheduler)({
         register: (name, work) =>
@@ -385,6 +390,7 @@ it.effect(
       const layerDependencies = Layer.mergeAll(
         NodeCrypto.layer,
         Scheduler.layer,
+        ServerSettings.layerTest(),
         ManagedPolicy.layerTest(),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
@@ -451,6 +457,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
       NodeCrypto.layer,
       Scheduler.layer,
       ManagedPolicy.layerTest(),
+      ServerSettings.layerTest(),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: () =>
           Ref.update(launches, (count) => count + 1).pipe(
@@ -528,6 +535,7 @@ it.effect(
         NodeCrypto.layer,
         Scheduler.layer,
         ManagedPolicy.layerTest(),
+        ServerSettings.layerTest(),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
             (input.title === "Slow"

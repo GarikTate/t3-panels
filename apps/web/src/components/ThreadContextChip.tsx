@@ -1,3 +1,4 @@
+import { openSessionInPanels, sessionPanelsOn } from "../sessionPanels/openSession";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -50,6 +51,8 @@ export function ThreadContextChip(props: {
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
                   if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+                  // With session panels on, the chip's own click places the session.
+                  if (sessionPanelsOn()) return;
                   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                   // A side chat opens as a tab beside its parent, not as its own page.
                   event.preventDefault();
@@ -63,6 +66,16 @@ export function ThreadContextChip(props: {
                 draggable={false}
               />
             }
+            onClick={(event) => {
+              if (event.ctrlKey || event.metaKey || event.button !== 0) return;
+              if (
+                openSessionInPanels(
+                  { environmentId, threadId },
+                  event.altKey ? "tab" : event.shiftKey ? "panel" : "link",
+                )
+              )
+                event.preventDefault();
+            }}
             aria-label={gt("Thread, {title}", { title })}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"

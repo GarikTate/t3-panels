@@ -136,6 +136,8 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ReviewService from "./review/ReviewService.ts";
+import * as ScheduledRunOwnership from "./scheduledTasks/ScheduledRunOwnership.ts";
+import { EMPTY_SCHEDULED_RUN_OWNERSHIP } from "./scheduledTasks/scheduledRunOwnershipSql.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -308,9 +310,12 @@ it.effect("runs editor, remote open target and direct endpoint discovery side by
   }),
 );
 
-const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-);
+const ReplayTestLayer = Layer.mergeAll(
+  OrchestrationEventStore.layer,
+  Layer.mock(ScheduledRunOwnership.ScheduledRunOwnership)({
+    snapshotState: Effect.succeed(EMPTY_SCHEDULED_RUN_OWNERSHIP),
+  }),
+).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
   Effect.gen(function* () {
@@ -752,6 +757,9 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
       shell("live", "parent", "running"),
       ...Array.from({ length: 25 }, (_, index) => shell(`recent-${index}`, null, null, 1)),
       shell("old", null, null, 30),
+      // An idle starred (pinned) sub-agent keeps itself and its older-settled master.
+      shell("old-master", null, null, 30),
+      { ...shell("starred", "old-master", null), pinnedAt: DateTime.makeUnsafe(0) },
       shell("remote-parent", null, null, 40),
       shell("remote-child-parent", "parent", null),
     ];
@@ -767,7 +775,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
             Effect.succeed(
               threads.map((thread) => ({
                 ...thread,
-                pinnedAt: null,
+                pinnedAt: thread.pinnedAt ?? null,
                 snoozedUntil: null,
                 mayBeLive: thread.activityRunStatus !== null,
                 hasRemoteTasks: thread.id.startsWith("remote-"),
@@ -814,17 +822,34 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
     const withoutChildren = yield* firstSnapshot({ omitIdleSubagents: true });
     assert.deepEqual(
       withoutChildren?.threads.map((thread) => thread.id),
-      ["parent", "live", ...recent, "old", "remote-parent", "remote-child-parent"],
+      [
+        "parent",
+        "live",
+        ...recent,
+        "old",
+        "old-master",
+        "starred",
+        "remote-parent",
+        "remote-child-parent",
+      ],
     );
     // A linked environment's clients nest its task under its parent, so that parent stays: an
     // older settled thread or an idle subagent.
     const withoutOld = yield* firstSnapshot({ omitIdleSubagents: true, omitOlderSettled: true });
     assert.deepEqual(
       withoutOld?.threads.map((thread) => thread.id),
-      ["parent", "live", ...recent, "remote-parent", "remote-child-parent"],
+      [
+        "parent",
+        "live",
+        ...recent,
+        "old-master",
+        "starred",
+        "remote-parent",
+        "remote-child-parent",
+      ],
     );
     assert.deepEqual(withoutOld?.olderSettled?.counts, [
-      { projectId: ProjectId.make("project"), count: 2 },
+      { projectId: ProjectId.make("project"), count: 3 },
     ]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
@@ -892,6 +917,10 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
+  Layer.mock(ScheduledRunOwnership.ScheduledRunOwnership)({
+    enabled: Effect.succeed(false),
+    snapshotState: Effect.succeed(EMPTY_SCHEDULED_RUN_OWNERSHIP),
+  }),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
   Workflows.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),

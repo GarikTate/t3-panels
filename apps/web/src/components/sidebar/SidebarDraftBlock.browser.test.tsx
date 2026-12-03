@@ -2,11 +2,14 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { SidebarDraftBlock, useSidebarDrafts } from "./SidebarDraftBlock";
+import { SESSION_PANEL_DROP_EVENT } from "../chat/threadContextDrag";
+import { sessionPanelStore } from "../../sessionPanels/store";
 
 const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 
@@ -31,6 +34,78 @@ function DraftBlock(props: {
     />
   );
 }
+
+it("drags an unsent draft row into a session panel", async () => {
+  await page.viewport(1400, 900);
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  const previousBridge = window.desktopBridge;
+  window.desktopBridge = {} as NonNullable<typeof window.desktopBridge>;
+  await act(() => sessionPanelStore.getState().setEnabled(true));
+  using _panels = {
+    [Symbol.dispose]: () => {
+      sessionPanelStore.getState().setEnabled(false);
+      if (previousBridge) window.desktopBridge = previousBridge;
+      else delete window.desktopBridge;
+    },
+  };
+  const environmentId = EnvironmentId.make("draft-drag-environment");
+  const draftId = DraftId.make("draft-drag");
+  const threadId = ThreadId.make("draft-drag-thread");
+  await act(() => {
+    initial.setProjectDraftThreadId(
+      scopeProjectRef(environmentId, ProjectId.make("draft-drag-project")),
+      draftId,
+      { threadId },
+    );
+    initial.setPrompt(draftId, "Drag me");
+  });
+  await using screen = await render(
+    <>
+      <ul>
+        <DraftBlock />
+      </ul>
+      <section
+        data-session-panel-drop="drop-panel"
+        style={{ position: "fixed", left: 400, top: 200, width: 200, height: 200, zIndex: 100 }}
+      />
+    </>,
+  );
+  const panel = screen.container.querySelector<HTMLElement>("[data-session-panel-drop]")!;
+  const received: unknown[] = [];
+  panel.addEventListener(SESSION_PANEL_DROP_EVENT, (event) =>
+    received.push((event as CustomEvent).detail),
+  );
+  const row = screen.getByTestId("sidebar-draft-row");
+  await expect.element(row).toBeVisible();
+  const pointer = (type: string, x: number, y: number) =>
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: x,
+      clientY: y,
+    });
+  const bounds = row.element().getBoundingClientRect();
+  await act(() => {
+    row.element().dispatchEvent(pointer("pointerdown", bounds.x + 10, bounds.y + 10));
+    document.dispatchEvent(pointer("pointermove", 450, 250));
+    document.dispatchEvent(pointer("pointermove", 500, 300));
+    document.dispatchEvent(pointer("pointerup", 500, 300));
+  });
+  expect(received).toEqual([
+    {
+      threadRef: scopeThreadRef(environmentId, threadId),
+      target: { groupId: "drop-panel", side: "center" },
+    },
+  ]);
+  await act(() => initial.clearDraftThread(draftId));
+});
 
 it("keeps draft previews current through edits, promotion and removal", async () => {
   const initial = useComposerDraftStore.getState();

@@ -610,6 +610,15 @@ export default defineConfig({
         rules: { "t3code/no-untranslated-copy": "error" },
       },
       {
+        // T3 Panels: fork-owned UI is English-only.
+        files: [
+          "apps/web/src/{lineageTimes,markdownReading,newChatLink,popOut,scheduledSection}/**",
+          "apps/web/src/sessionPanels/**",
+          "apps/web/src/{starredSubagents,upstreamRelease,wordCount}/**",
+        ],
+        rules: { "t3code/no-untranslated-copy": "off" },
+      },
+      {
         // React Compiler owns memoization; upstream rules do not ban redundant useMemo/useCallback.
         files: ["apps/web/src/**/*.{ts,tsx}"],
         rules: {

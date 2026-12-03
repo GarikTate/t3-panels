@@ -2225,6 +2225,15 @@ it.effect("replays a server-allocated launch", () =>
         workspace: { type: "worktree", baseRef: "main" },
       });
       const first = yield* launches.launch(rest);
+      // Scheduled-run ownership reads this receipt (scheduledRunOwnershipSql.ts).
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(
+        yield* sql`
+          SELECT aggregate_id, command_type, status FROM orchestration_command_receipts
+          WHERE command_id = ${rest.commandId}
+        `,
+        [{ aggregate_id: first.threadId, command_type: "thread.create", status: "accepted" }],
+      );
       // One commit holds the thread and its first run, so no client sees the thread idle between.
       const launchCommits = yield* threads
         .streamStoredEventsFrom({ threadId: first.threadId })

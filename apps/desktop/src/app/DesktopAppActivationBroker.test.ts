@@ -12,6 +12,87 @@ const request: DesktopAppActivationRequest = {
 };
 
 describe("DesktopAppActivationBroker", () => {
+  it("keeps a cold session queued until renderer and local environment readiness", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn();
+    const broker = new DesktopAppActivationBroker({ requestTimeoutMs: 1_000, activate: vi.fn() });
+    try {
+      const response = broker.request({
+        version: 1,
+        requestId: "cold",
+        type: "open-thread",
+        href: "archy-t3://v2/local/thread-1",
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      broker.registerRenderer(send);
+      expect(send).toHaveBeenCalledOnce();
+      broker.complete({
+        version: 1,
+        requestId: "cold",
+        ok: true,
+        projectId: ProjectId.make("p"),
+        threadId: ThreadId.make("thread-1"),
+      });
+      await expect(response).resolves.toMatchObject({ ok: true });
+    } finally {
+      broker.close();
+      vi.useRealTimers();
+    }
+  });
+  it("queues a cold session link and coalesces duplicate warm deliveries before completion", async () => {
+    const send = vi.fn();
+    const activate = vi.fn();
+    const broker = new DesktopAppActivationBroker({ requestTimeoutMs: 1_000, activate });
+    const link = {
+      version: 1,
+      requestId: "native-1",
+      type: "open-thread",
+      href: "archy-t3://v2/local/thread-1",
+    } as const;
+    const first = broker.request(link);
+    const duplicate = broker.request({ ...link, requestId: "native-2" });
+    expect(send).not.toHaveBeenCalled();
+    broker.registerRenderer(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    broker.complete({
+      version: 1,
+      requestId: "native-1",
+      ok: true,
+      projectId: ProjectId.make("project-1"),
+      threadId: ThreadId.make("thread-1"),
+    });
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(duplicate).resolves.toMatchObject({ ok: true, requestId: "native-2" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(activate).toHaveBeenCalledTimes(2);
+    broker.close();
+  });
+  it("two identical new-chat links while the renderer starts make two requests", async () => {
+    const send = vi.fn();
+    const broker = new DesktopAppActivationBroker({ requestTimeoutMs: 1_000, activate: vi.fn() });
+    const link = {
+      version: 1,
+      requestId: "new-1",
+      type: "open-thread",
+      href: "archy-t3://v2/local/new?project=C%3A%5Cwork&prompt=Hi",
+    } as const;
+    const first = broker.request(link);
+    const second = broker.request({ ...link, requestId: "new-2" });
+    broker.registerRenderer(send);
+    const opened = (requestId: string) => ({
+      version: 1 as const,
+      requestId,
+      ok: true as const,
+      projectId: ProjectId.make("project-1"),
+      threadId: ThreadId.make(requestId),
+    });
+    broker.complete(opened("new-1"));
+    broker.complete(opened("new-2"));
+    await expect(first).resolves.toMatchObject({ threadId: "new-1" });
+    await expect(second).resolves.toMatchObject({ threadId: "new-2" });
+    expect(send.mock.calls.map(([sent]) => sent.requestId)).toEqual(["new-1", "new-2"]);
+    broker.close();
+  });
   it("focuses immediately and waits for renderer readiness", async () => {
     const activate = vi.fn();
     const send = vi.fn();

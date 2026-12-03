@@ -43,6 +43,24 @@ function conversationScroller(height: number) {
 }
 
 describe("workspace area focus", () => {
+  it("targets only the focused session panel when visible renderers share area names", () => {
+    using fixture = setup();
+    const a = fixture.append(
+      '<div data-session-panel-key="env:a" data-session-panel-focused="false"></div>',
+    );
+    const b = fixture.append(
+      '<div data-session-panel-key="env:b" data-session-panel-focused="true"></div>',
+    );
+    const composerA = fixture.area("composer", 2, a);
+    const composerB = fixture.area("composer", 2, b);
+    composerA.button.focus();
+    expect(fixture.controller.focus("composer")).toBe(true);
+    expect(document.activeElement).toBe(composerB.button);
+    a.dataset.sessionPanelFocused = "true";
+    b.dataset.sessionPanelFocused = "false";
+    expect(fixture.controller.focus("composer")).toBe(true);
+    expect(document.activeElement).toBe(composerA.button);
+  });
   it("cycles in workspace order in both directions, independent of DOM order", () => {
     using fixture = setup();
     const panel = fixture.area("panel", 3);

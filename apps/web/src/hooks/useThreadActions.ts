@@ -61,6 +61,8 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
+import { closeSessionInPanels } from "../sessionPanels/openSession";
+import { isStarredSubagent } from "../starredSubagents/starredSubagents";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
@@ -287,7 +289,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
   return project !== null && isScratchProject(project, config.scratchWorkspaceRoot);
 }
 
-function threadOperationFailure(target: ScopedThreadRef) {
+export function threadOperationFailure(target: ScopedThreadRef) {
   return readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)
     ? null
     : AsyncResult.failure(
@@ -827,6 +829,7 @@ export function useThreadActions() {
       );
     }
     const thread = readThreadShell(target);
+    const starred = thread !== null && isStarredSubagent(thread);
     const undoPlan = ThreadUndo.planThreadUndo("unpin", thread);
     const action = ThreadUndo.begin("pin", scopedThreadKey(target));
     const result = await unpinThreadMutation({
@@ -836,9 +839,10 @@ export function useThreadActions() {
     if (result._tag === "Success" && action.isCurrent()) {
       showThreadUndoNotice({
         action: "Unpinned",
+        ...(starred ? { shownAction: "Unstarred" } : {}),
         claim: action,
         undo: () => runUndoPlan(target, undoPlan),
-        failureTitle: m(msg("Failed to undo unpin")),
+        failureTitle: starred ? m(msg("Failed to undo unstar")) : m(msg("Failed to undo unpin")),
       });
     } else {
       action.finish();
@@ -861,6 +865,8 @@ export function useThreadActions() {
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
     const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
+    // Settling clears the pin, which is what stars a sub-agent.
+    const starred = resolved !== null && isStarredSubagent(resolved.thread);
     // An older unpin/snooze Undo would re-pin or re-snooze, and the server
     // treats either as a promotion that un-settles; settling supersedes them.
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
@@ -877,8 +883,10 @@ export function useThreadActions() {
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
+    closeSessionInPanels(target);
     showThreadUndoNotice({
       action: "Settled",
+      ...(starred ? { shownAction: "Settled and unstarred" } : {}),
       claim: action,
       undo: () => runUndoPlan(target, undoPlan),
       failureTitle: m(msg("Failed to undo settle")),

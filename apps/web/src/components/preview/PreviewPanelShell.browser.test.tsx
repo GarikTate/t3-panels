@@ -30,6 +30,30 @@ async function openPanelFromComposer(screen: Screen) {
 }
 
 describe("PreviewPanelShell focus", () => {
+  it("returns fallback focus to its owning pane's toggle", async () => {
+    const layout = (open: boolean) => (
+      <div>
+        <section data-session-panel-key="other-pane">
+          <button type="button" data-right-panel-toggle>
+            Other pane toggle
+          </button>
+        </section>
+        <section data-session-panel-key="owner-pane">
+          <button type="button" data-right-panel-toggle>
+            Owner pane toggle
+          </button>
+          <PreviewPanelShell mode="inline" open={open}>
+            <div role="region" aria-label="Owner surface" tabIndex={-1} />
+          </PreviewPanelShell>
+        </section>
+      </div>
+    );
+    await using screen = await render(layout(true));
+    await act(() => screen.getByRole("region", { name: "Owner surface" }).element().focus());
+    await screen.rerender(layout(false));
+    await expect.element(screen.getByRole("button", { name: "Owner pane toggle" })).toHaveFocus();
+  });
+
   it("returns focus to the composer when a panel opened from it collapses", async () => {
     await using screen = await render(<Workspace open={false} />);
     await openPanelFromComposer(screen);

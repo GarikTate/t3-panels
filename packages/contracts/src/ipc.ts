@@ -1243,6 +1243,7 @@ export interface DesktopBridge {
   };
   appActivation: {
     setReady: (ready: boolean) => Promise<void>;
+    isPending: (requestId: string) => Promise<boolean>;
     complete: (response: DesktopAppActivationResponse) => Promise<void>;
     onRequest: (listener: (request: DesktopAppActivationRequest) => void) => () => void;
   };

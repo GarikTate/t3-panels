@@ -1,11 +1,18 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ScheduledRunOwnershipInput,
+  type ScheduledRunOwnershipResult,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { runOwnershipFor } from "../scheduledSection/runOwnership";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -19,6 +26,11 @@ const state = vi.hoisted(() => ({
   unlock: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  ownership: {
+    answer: (_input: unknown) => null as unknown,
+    fail: false,
+    clients: new Map<string, unknown>(),
+  },
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
@@ -39,6 +51,38 @@ vi.mock(import("../state/shell"), async (original) => {
       ...actual.environmentShell,
       stateValueAtom: ((id: string) => shellAtom(id)) as never,
     },
+  };
+});
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: ((id: string) => configAtom(id)) as never,
+      scheduledTasksLive: ((input: { environmentId: string }) =>
+        tasksAtom(input.environmentId)) as never,
+    },
+  };
+});
+vi.mock(import("../scheduledSection/runOwnership"), async (original) => {
+  const actual = await original();
+  const clients = state.ownership.clients as Map<
+    string,
+    ReturnType<typeof actual.createRunOwnershipClient>
+  >;
+  return {
+    ...actual,
+    runOwnershipFor: ((id: string) => {
+      const client =
+        clients.get(id) ??
+        actual.createRunOwnershipClient(async (input) => {
+          if (state.ownership.fail) throw new Error("ownership unavailable");
+          return state.ownership.answer(input) as ScheduledRunOwnershipResult;
+        });
+      clients.set(id, client);
+      return client;
+    }) as never,
   };
 });
 vi.mock(import("../state/presentation"), async (original) => {
@@ -89,6 +133,11 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+// keepAlive: a value set on an unmounted atom would be dropped.
+const configAtom = Atom.family((_id: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
+const tasksAtom = Atom.family((_id: string) =>
+  Atom.make<unknown>(AsyncResult.success({ tasks: [] })).pipe(Atom.keepAlive),
+);
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -200,6 +249,17 @@ function setup() {
   state.mode = "notifications";
   state.inApp = false;
   state.settingsListeners.clear();
+  state.ownership.fail = false;
+  state.ownership.clients.clear();
+  state.ownership.answer = () => emptyAnswer();
+  for (const id of ["one", "two"]) {
+    // A stock server: the config is loaded and the scheduled feature is off.
+    appAtomRegistry.set(configAtom(id), {
+      settings: { t3PanelsScheduled: false },
+      environment: { capabilities: {} },
+    });
+    appAtomRegistry.set(tasksAtom(id), AsyncResult.success({ tasks: [] }));
+  }
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
   state.shells.set("two", shell());
@@ -432,6 +492,166 @@ it.each([false, true])(
     expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
   },
 );
+
+const emptyAnswer = (patch: Partial<ScheduledRunOwnershipResult> = {}) =>
+  ({
+    cursor: 1,
+    owned: [],
+    kept: [],
+    threads: [],
+    runs: [],
+    ...patch,
+  }) as ScheduledRunOwnershipResult;
+const completedAt = (turnId: string, at = "2026-09-13T07:00:01.000Z") =>
+  shell({ latestTurn: { turnId, state: "completed", completedAt: at } });
+const switchOn = () =>
+  appAtomRegistry.set(configAtom("one"), {
+    settings: { t3PanelsScheduled: true },
+    environment: { capabilities: { scheduledRunOwnership: true } },
+  });
+const trigger = (runId: string, scheduled: boolean, createdBy: "user" | "agent" | "system") => ({
+  runId,
+  scheduled,
+  createdBy,
+});
+const oneClient = () => runOwnershipFor(EnvironmentId.make("one"));
+const answered = (runId: string) =>
+  vi.waitFor(() =>
+    expect(
+      oneClient()
+        .view()
+        .triggerOf(runId as never),
+    ).toBeDefined(),
+  );
+
+it("a run chat stays silent for its scheduled turn and notifies for a turn the user started", async () => {
+  await using app = setup();
+  switchOn();
+  state.ownership.answer = (input) =>
+    emptyAnswer({
+      owned: [{ threadId: "thread", taskId: "task", archived: false }] as never,
+      runs: ((input as ScheduledRunOwnershipInput).runIds ?? []).map((id) =>
+        id === "turn" ? trigger(id, true, "system") : trigger(id, false, "user"),
+      ) as never,
+    });
+  app.start();
+  oneClient().pull();
+  await vi.waitFor(() => expect(oneClient().view().ready).toBe(true));
+  state.shells.set("one", completedAt("turn"));
+  await answered("turn");
+  expect(TestNotification.sent).toEqual([]);
+  state.shells.set("one", completedAt("typed", "2026-09-13T07:00:09.000Z"));
+  await vi.waitFor(() =>
+    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]),
+  );
+});
+
+it("a kept chat stays silent for its scheduled turn after its last task is deleted (G6)", async () => {
+  await using app = setup();
+  switchOn();
+  state.ownership.answer = (input) =>
+    emptyAnswer({
+      kept: ["thread"] as never,
+      runs: ((input as ScheduledRunOwnershipInput).runIds ?? []).map((id) =>
+        trigger(id, true, "system"),
+      ) as never,
+    });
+  app.start();
+  oneClient().pull();
+  await vi.waitFor(() => expect(oneClient().view().kept.size).toBe(1));
+  state.shells.set("one", completedAt("turn"));
+  await answered("turn");
+  expect(TestNotification.sent).toEqual([]);
+});
+
+it("a failed lookup drops a run chat's notification and logs; an unrelated chat still notifies", async () => {
+  await using app = setup();
+  switchOn();
+  using logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  state.ownership.answer = () =>
+    emptyAnswer({ owned: [{ threadId: "thread", taskId: "task", archived: false }] as never });
+  state.shells.set("one", shell({}, { id: "other" }));
+  app.start();
+  oneClient().pull();
+  await vi.waitFor(() => expect(oneClient().view().ready).toBe(true));
+  state.ownership.fail = true;
+  const done = {
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+  };
+  state.shells.set("one", shell(done, { id: "other", ...done }));
+  await vi.waitFor(() => expect(oneClient().view().error).not.toBeNull());
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+  expect(logged).toHaveBeenCalled();
+});
+
+it("holds a scheduled run's completion until the first ownership answer; an unrelated chat notifies after it", async () => {
+  await using app = setup();
+  switchOn();
+  state.ownership.answer = (input) => {
+    const asked = input as ScheduledRunOwnershipInput;
+    return emptyAnswer({
+      owned: [{ threadId: "thread", taskId: "task", archived: false }] as never,
+      threads: (asked.threadIds ?? [])
+        .filter((id) => id !== "thread")
+        .map((threadId) => ({ threadId, taskId: null, archived: false })) as never,
+      runs: (asked.runIds ?? []).map((id) => trigger(id, true, "system")) as never,
+    });
+  };
+  state.shells.set("one", shell({}, { id: "other" }));
+  app.start();
+  const done = {
+    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+  };
+  state.shells.set("one", shell(done, { id: "other", ...done }));
+  expect(oneClient().view().ready).toBe(false);
+  expect(TestNotification.sent).toEqual([]);
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  await answered("turn");
+  expect(TestNotification.sent).toHaveLength(1);
+});
+
+it("holds a scheduler candidate when the first ownership answer fails, retries once, and stays silent for its scheduled turn", async () => {
+  await using app = setup();
+  switchOn();
+  using _logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  appAtomRegistry.set(
+    tasksAtom("one"),
+    AsyncResult.success({ tasks: [{ id: "task", projectId: "project", threadId: null }] }),
+  );
+  let requests = 0;
+  state.ownership.answer = () => {
+    requests += 1;
+    throw new Error("ownership unavailable");
+  };
+  app.start();
+  state.shells.set("one", completedAt("turn"));
+  // The gate's own ask fails, then its one retry.
+  await vi.waitFor(() => expect(requests).toBe(2));
+  expect(TestNotification.sent).toEqual([]);
+  state.ownership.answer = (input) =>
+    emptyAnswer({
+      owned: [{ threadId: "thread", taskId: "task", archived: false }] as never,
+      runs: ((input as ScheduledRunOwnershipInput).runIds ?? []).map((id) =>
+        trigger(id, true, "system"),
+      ) as never,
+    });
+  oneClient().pull();
+  await answered("turn");
+  expect(TestNotification.sent).toEqual([]);
+});
+
+it("a failed task list is logged and shown in the section header", async () => {
+  await using app = setup();
+  switchOn();
+  using logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  appAtomRegistry.set(tasksAtom("one"), AsyncResult.failure(Cause.fail(new Error("tasks down"))));
+  app.start();
+  oneClient().pull();
+  await vi.waitFor(() => expect(oneClient().view().ready).toBe(true));
+  state.shells.set("one", completedAt("turn"));
+  await vi.waitFor(() => expect(oneClient().view().error).toContain("tasks down"));
+  expect(logged).toHaveBeenCalled();
+});
 
 it("opening a thread or removing its environment closes only its in-app toasts, and disabling notifications closes the rest", async () => {
   await using app = setup();

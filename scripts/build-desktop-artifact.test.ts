@@ -556,6 +556,45 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect(
+    "isolates Windows Panels identity and never embeds an upstream or mock update feed",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        for (const version of ["0.1.9-panels.1", "0.1.9", "0.1.10-nightly.20261112.1"]) {
+          for (const mockUpdates of [false, true]) {
+            const config = yield* createBuildConfig(
+              "win",
+              "dir",
+              version,
+              false,
+              mockUpdates,
+              8123,
+              undefined,
+            );
+            assert.equal(config.appId, "com.archy.t3panels");
+            assert.equal(config.productName, "T3 Panels");
+            assert.equal(config.artifactName, "T3-Panels-${version}-${arch}.${ext}");
+            assert.isNull(config.publish);
+            assert.deepStrictEqual((config.win as Record<string, unknown>).protocols, [
+              { name: "T3 Panels", schemes: ["archy-t3"] },
+            ]);
+            assert.includeDeepMembers(config.extraResources as Array<unknown>, [
+              { from: path.join(import.meta.dirname, "../LICENSE"), to: "LICENSE.t3code.txt" },
+            ]);
+          }
+        }
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { GITHUB_REPOSITORY: "pingdotgg/t3code", GH_TOKEN: "test-no-network" },
+            }),
+          ),
+        ),
+      ),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(
@@ -1595,7 +1634,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "com.t3tools.t3code",
+      appId: "com.archy.t3panels",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -1618,7 +1657,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.com.archy.t3panels</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");

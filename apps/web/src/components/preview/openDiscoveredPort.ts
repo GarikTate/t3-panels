@@ -10,12 +10,18 @@ import { recordVisitForThread } from "~/browserHistoryStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { openPreviewSession } from "./openPreviewSession";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
+import { forwardPreviewToMainWindow, isPopOutWindow } from "~/popOut/popOutBridge";
+import { AsyncResult } from "effect/reactivity";
 
 export async function openDiscoveredPort<E>(input: {
   readonly threadRef: ScopedThreadRef;
   readonly port: DiscoveredLocalServer;
   readonly openPreview: OpenPreviewMutation<E>;
 }): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
+  if (isPopOutWindow()) {
+    await forwardPreviewToMainWindow(input.threadRef, input.port.url);
+    return AsyncResult.success(undefined);
+  }
   const resolvedUrl =
     previewRuntimeFor(input.threadRef.environmentId) === "server"
       ? input.port.url

@@ -148,6 +148,60 @@ describe("theme files", () => {
     expect(restored.variants).toEqual(theme.variants);
   });
 
+  it("tints session-panel rows with each palette's sidebar text at the pre-role strengths", () => {
+    const toRgb = converter("rgb");
+    const strengths = {
+      sidebarPanelFocused: 0.18,
+      sidebarPanelFocusedStripe: 0.85,
+      sidebarPanelVisible: 0.09,
+      sidebarPanelVisibleStripe: 0.35,
+    } as const;
+    const palettes = [
+      getStandardThemeColors("light"),
+      getStandardThemeColors("dark"),
+      ...BUILT_IN_THEMES.flatMap((theme) => [theme.colors, ...Object.values(theme.variants ?? {})]),
+      createVividThemeColors("dark", "#101a2c", "#4f8fe8"),
+      createVividThemeColors("light", "#fdf6ec", "#c2571b"),
+    ];
+    for (const colors of palettes) {
+      for (const [role, alpha] of Object.entries(strengths) as Array<
+        [keyof typeof strengths, number]
+      >) {
+        expect(asHex(colors[role]), role).toBe(asHex(colors.sidebarForeground));
+        expect(toRgb(colors[role])!.alpha, role).toBeCloseTo(alpha, 4);
+      }
+    }
+  });
+
+  it("fills panel-row tints from a theme's own sidebar text and keeps explicit ones", () => {
+    const legacy = parseThemeFile({
+      version: THEME_FILE_VERSION,
+      name: "Legacy panels",
+      appearance: "dark",
+      colors: { sidebarForeground: "#ffcc00" },
+      variants: { light: { sidebarForeground: "#003366" } },
+    });
+    expect(legacy.colors.sidebarPanelFocused).toBe(canonical("rgba(255, 204, 0, 0.18)"));
+    expect(legacy.colors.sidebarPanelVisibleStripe).toBe(canonical("rgba(255, 204, 0, 0.35)"));
+    expect(legacy.variants?.light?.sidebarPanelVisible).toBe(canonical("rgba(0, 51, 102, 0.09)"));
+
+    const tuned = parseThemeFile({
+      version: THEME_FILE_VERSION,
+      name: "Bright panels",
+      appearance: "dark",
+      colors: { sidebarForeground: "#ffcc00", sidebarPanelFocused: "#ffffff66" },
+    });
+    expect(tuned.colors.sidebarPanelFocused).toBe(canonical("#ffffff66"));
+    expect(tuned.colors.sidebarPanelVisible).toBe(canonical("rgba(255, 204, 0, 0.09)"));
+    expect(parseThemeFile(JSON.parse(serializeThemeFile(tuned))).colors).toEqual(tuned.colors);
+
+    const recolored = updateThemeColorFamily("dark", tuned.colors, "sidebar", "#f5f5f5");
+    expect(asHex(recolored.sidebarPanelFocused)).toBe(asHex(recolored.sidebarForeground));
+    expect(
+      updateThemeColorFamily("dark", tuned.colors, "sidebarPanelVisible", "#ff000080"),
+    ).toEqual({ ...tuned.colors, sidebarPanelVisible: canonical("#ff000080") });
+  });
+
   it.each(["searchMatchBackground", "searchMatchActiveBackground"] as const)(
     "editing %s derives readable text without changing the other match or warning colours",
     (role) => {

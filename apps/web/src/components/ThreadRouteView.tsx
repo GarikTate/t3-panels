@@ -58,9 +58,11 @@ export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: 
 export function ThreadRouteView({
   target,
   background = false,
+  panel,
 }: {
   target: ThreadRouteTarget;
   background?: boolean;
+  panel?: { readonly focused: boolean; readonly visible: boolean };
 }) {
   const navigate = useNavigate();
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -156,11 +158,19 @@ export function ThreadRouteView({
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
-      if (environmentHasAnyThreads && !background) {
+      if (environmentHasAnyThreads && !background && !panel) {
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, environmentHasAnyThreads, navigate, renderState, target]);
+  }, [
+    background,
+    bootstrapComplete,
+    environmentHasAnyThreads,
+    navigate,
+    panel,
+    renderState,
+    target,
+  ]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
@@ -176,7 +186,9 @@ export function ThreadRouteView({
     } else if (draftSession) {
       view = (
         <ChatView
-          key={target.draftId}
+          panelPool={panel !== undefined}
+          visible={panel ? panel.visible && !background : true}
+          key={panel ? "panel-view" : target.draftId}
           draftId={target.draftId}
           environmentId={draftSession.environmentId}
           threadId={draftSession.threadId}
@@ -200,7 +212,9 @@ export function ThreadRouteView({
       // Same slot and key as the server route renders, so the swap keeps this instance.
       view = (
         <ChatView
-          key={target.draftId}
+          panelPool={panel !== undefined}
+          visible={panel ? panel.visible && !background : true}
+          key={panel ? "panel-view" : target.draftId}
           environmentId={draftRedirect.environmentId}
           threadId={draftRedirect.threadId}
           routeKind="server"
@@ -226,7 +240,9 @@ export function ThreadRouteView({
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
     view = (
       <ChatView
-        key={nextHandoffKey?.key}
+        panelPool={panel !== undefined}
+        visible={panel ? panel.visible && !background : true}
+        key={panel ? "panel-view" : nextHandoffKey?.key}
         environmentId={target.threadRef.environmentId}
         threadId={target.threadRef.threadId}
         routeKind="server"
@@ -236,13 +252,28 @@ export function ThreadRouteView({
 
   return (
     <SidebarInset
-      className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      className={
+        panel
+          ? "h-full min-h-0 flex-1 overflow-hidden"
+          : "h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
+      }
       inert={background}
     >
-      <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      <BackgroundThreadContext value={background || (panel !== undefined && !panel.focused)}>
+        <HiddenThreadContext value={background || (panel !== undefined && !panel.visible)}>
+          {view}
+        </HiddenThreadContext>
       </BackgroundThreadContext>
-      {background ? null : redirect}
+      {panel && !view ? (
+        <div role="status" className="p-4 text-sm text-muted-foreground">
+          {renderState === "missing" || redirect ? (
+            <T>Conversation unavailable. Choose another conversation or close this panel.</T>
+          ) : (
+            <T>Loading conversation...</T>
+          )}
+        </div>
+      ) : null}
+      {background || panel ? null : redirect}
     </SidebarInset>
   );
 }

@@ -90,6 +90,7 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { ManagedNotice } from "../ManagedPolicy";
 import { readEnvironmentScope } from "~/state/session";
 import { useSettingsScope } from "./SettingsScopeContext";
+import * as Seam from "../../scheduledSection/editorSeam";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
@@ -836,13 +837,7 @@ function ScheduledTaskRow({
   });
   const act = async (action: "toggle" | "run" | "delete") => {
     if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
-    if (action === "delete") {
-      const message = `${gt('Delete "{title}"?', { title: task.title })}\n${gt("This cannot be undone.")}`;
-      const confirmed =
-        (await requestConfirmDialog(message, { variant: "destructive" })) ??
-        window.confirm(message);
-      if (!confirmed) return;
-    }
+    if (action === "delete" && !(await Seam.confirmDelete())) return;
     setBusy(true);
     const result =
       action === "toggle"
@@ -1340,6 +1335,7 @@ function ScheduledTaskDestination({
   disabled,
   onSelect,
   onThreadModeChange,
+  threadModes = Seam.threadModeChoices(THREAD_MODE_LABELS),
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: string;
@@ -1349,6 +1345,7 @@ function ScheduledTaskDestination({
   readonly onSelect: (thread: { id: ThreadId; projectId: ProjectId } | null) => void;
   /** Absent on servers that predate thread modes. */
   readonly onThreadModeChange: ((mode: ScheduledTaskThreadMode) => void) | undefined;
+  readonly threadModes: ReadonlyArray<Seam.ScheduledTaskThreadModeChoice> | undefined;
 }) {
   const messages = useMessages();
   const gt = useGT();
@@ -1406,12 +1403,17 @@ function ScheduledTaskDestination({
           onValueChange={(value) => onThreadModeChange(value as ScheduledTaskThreadMode)}
         >
           <SelectTrigger size="sm" id="scheduled-task-destination">
-            <SelectValue>{messages(THREAD_MODE_LABELS[threadMode])}</SelectValue>
+            <SelectValue>
+              {messages(
+                threadModes.find((choice) => choice.mode === threadMode)?.label ??
+                  THREAD_MODE_LABELS[threadMode],
+              )}
+            </SelectValue>
           </SelectTrigger>
           <SelectPopup>
-            {(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map((mode) => (
+            {threadModes.map(({ mode, label }) => (
               <SelectItem key={mode} value={mode}>
-                {messages(THREAD_MODE_LABELS[mode])}
+                {messages(label)}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -1490,18 +1492,20 @@ function ScheduledTaskDestination({
   );
 }
 
-function ScheduledTaskEditorForm({
+export function ScheduledTaskEditorForm({
   initialEnvironmentId,
   task,
   saving,
   onSavingChange: setSaving,
   onClose,
+  seam,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onClose: () => void;
+  readonly seam?: Seam.ScheduledTaskEditorSeam;
 }) {
   const messages = useMessages();
   const locale = useLocale();
@@ -1546,6 +1550,7 @@ function ScheduledTaskEditorForm({
       ? taskToDraft(task)
       : {
           ...EMPTY_DRAFT,
+          ...seam?.newTaskDefaults,
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
@@ -1559,6 +1564,8 @@ function ScheduledTaskEditorForm({
     )
     .sort((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
   const submissionPending = useRef(false);
+  const unbindDraft = seam?.unbindDraft ?? unbindDraftFromThread;
+  const changeProject = seam?.changeProject ?? changeDraftProject;
   const editingTaskMissing =
     draft.editingId !== null &&
     tasksQuery.data !== null &&
@@ -1735,12 +1742,14 @@ function ScheduledTaskEditorForm({
       }
       return;
     }
-    onClose();
+    if (seam?.onSaved) seam.onSaved(result.value.task);
+    else onClose();
   };
 
   return (
     <>
-      <DialogHeader>
+      <Seam.PublishForm bridge={seam?.formBridge} form={{ draft, setDraft, submit, saving }} />
+      <Seam.DialogHeader seam={seam}>
         <DialogTitle>{draft.editingId ? gt("Edit task") : gt("New task")}</DialogTitle>
         <DialogDescription>
           <T>
@@ -1748,7 +1757,7 @@ function ScheduledTaskEditorForm({
             a webhook is called.
           </T>
         </DialogDescription>
-      </DialogHeader>
+      </Seam.DialogHeader>
 
       <DialogPanel>
         {/* Fieldsets default to min-width: min-content, which lets one wide control widen the form past the dialog. */}
@@ -1767,7 +1776,7 @@ function ScheduledTaskEditorForm({
                 if (!next) return;
                 setEnvironmentId(next.environmentId);
                 setDraft((current) => ({
-                  ...unbindDraftFromThread(current),
+                  ...unbindDraft(current),
                   projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
                   modelSelection: null,
                   baseRef: "",
@@ -1846,10 +1855,11 @@ function ScheduledTaskEditorForm({
             threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
             threadMode={draft.threadMode}
             disabled={saving || !connected}
+            threadModes={seam?.threadModes}
             onSelect={(thread) =>
               setDraft((current) =>
                 thread === null
-                  ? { ...unbindDraftFromThread(current), threadMode: "new_thread" }
+                  ? { ...unbindDraft(current), threadMode: "new_thread" }
                   : moveDraftToThread(current, thread),
               )
             }
@@ -1857,7 +1867,7 @@ function ScheduledTaskEditorForm({
               offersThreadModes
                 ? (threadMode) =>
                     setDraft((current) => ({
-                      ...(threadMode === "new_thread" ? unbindDraftFromThread(current) : current),
+                      ...(threadMode === "new_thread" ? unbindDraft(current) : current),
                       threadMode,
                     }))
                 : undefined
@@ -1869,7 +1879,7 @@ function ScheduledTaskEditorForm({
               <Select
                 value={selectedProjectId}
                 onValueChange={(projectId) =>
-                  setDraft((current) => changeDraftProject(current, projectId ?? ""))
+                  setDraft((current) => changeProject(current, projectId ?? ""))
                 }
               >
                 <SelectTrigger size="sm" id="scheduled-task-project">
@@ -2390,7 +2400,7 @@ function ScheduledTaskEditorForm({
         </fieldset>
       </DialogPanel>
 
-      <DialogFooter>
+      <Seam.DialogFooter seam={seam}>
         <DialogClose render={<Button variant="outline" size="sm" disabled={saving} />}>
           <T>Cancel</T>
         </DialogClose>
@@ -2409,7 +2419,7 @@ function ScheduledTaskEditorForm({
         >
           {draft.editingId ? gt("Save task") : gt("Create task")}
         </Button>
-      </DialogFooter>
+      </Seam.DialogFooter>
     </>
   );
 }

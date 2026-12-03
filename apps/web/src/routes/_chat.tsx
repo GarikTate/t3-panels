@@ -1,4 +1,8 @@
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+import { useStore } from "zustand";
+import { sessionPanelStore } from "../sessionPanels/store";
+import { sessionPanelsAvailable } from "../sessionPanels/openSession";
+import { SessionPanelWorkspace, SessionPanelNotice } from "../sessionPanels/SessionPanelWorkspace";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
@@ -10,14 +14,19 @@ import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
 function ChatRouteLayout() {
+  const panelsEnabled =
+    useStore(sessionPanelStore, (state) => state.enabled) && sessionPanelsAvailable();
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   return (
     <>
+      <SessionPanelNotice />
       {shownTarget?.kind === "server" && !modalOpen ? (
         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
       ) : null}
-      {shownTarget ? (
+      {panelsEnabled ? (
+        <SessionPanelWorkspace target={shownTarget} modalOpen={modalOpen} />
+      ) : shownTarget ? (
         <ThreadRouteView target={shownTarget} background={modalOpen} />
       ) : modalOpen ? (
         <SidebarInset className="h-dvh" />

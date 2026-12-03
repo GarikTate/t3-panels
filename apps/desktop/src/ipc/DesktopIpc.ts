@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { popOutRegistry, type PopOutSenderPolicy } from "../popOut/popOutRegistry.ts";
 
 export interface DesktopIpcInvokeEvent {
   readonly sender: { readonly id: number };
@@ -16,7 +17,10 @@ export interface DesktopIpcSyncEvent extends DesktopIpcInvokeEvent {
   returnValue: unknown;
 }
 
-export type DesktopIpcSenderGuard = (event: DesktopIpcInvokeEvent) => Effect.Effect<boolean>;
+export type DesktopIpcSenderGuard = (
+  event: DesktopIpcInvokeEvent,
+  channel: string,
+) => Effect.Effect<boolean>;
 
 export type DesktopIpcHandleListener = (
   event: DesktopIpcInvokeEvent,
@@ -117,7 +121,7 @@ export const make = (
               runPromise(
                 Effect.gen(function* () {
                   yield* Effect.annotateCurrentSpan({ channel });
-                  if (!(yield* isTrustedSender(event))) {
+                  if (!(yield* isTrustedSender(event, channel))) {
                     return yield* new DesktopIpcUntrustedSenderError({ channel });
                   }
                   return yield* handler(raw, event);
@@ -154,7 +158,7 @@ export const make = (
                 Effect.gen(function* () {
                   yield* Effect.annotateCurrentSpan({ channel });
                   // Throwing here would surface as an uncaught main-process exception.
-                  if (!(yield* isTrustedSender(event))) {
+                  if (!(yield* isTrustedSender(event, channel))) {
                     yield* Effect.logWarning("Rejected sync IPC from an untrusted sender.");
                     return undefined;
                   }
@@ -179,18 +183,19 @@ export const make = (
     }),
   });
 
-export const layer = (ipcMain: DesktopIpcMain) =>
+export const layer = (ipcMain: DesktopIpcMain, popOuts: PopOutSenderPolicy = popOutRegistry) =>
   Layer.effect(
     DesktopIpc,
     Effect.gen(function* () {
       const electronWindow = yield* ElectronWindow.ElectronWindow;
-      return make(ipcMain, (event) =>
+      return make(ipcMain, (event, channel) =>
         Effect.map(
           electronWindow.main,
           (main) =>
-            Option.isSome(main) &&
-            main.value.webContents.id === event.sender.id &&
-            main.value.webContents.mainFrame === event.senderFrame,
+            (Option.isSome(main) &&
+              main.value.webContents.id === event.sender.id &&
+              main.value.webContents.mainFrame === event.senderFrame) ||
+            popOuts.isTrustedSender(event, channel),
         ),
       );
     }),

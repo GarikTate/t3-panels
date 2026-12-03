@@ -139,6 +139,14 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
+import { resolveScheduleBinding } from "./scheduleBinding.ts";
+import {
+  resolveScheduleConfig,
+  type ScheduleChat,
+  type ScheduleConfigDeps,
+  scheduleChatOf,
+  scheduledTaskEffectiveConfig,
+} from "./scheduleConfig.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -289,7 +297,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
+function scheduledTaskSummary(
+  task: ScheduledTask,
+  mayRun: boolean,
+  chat: ScheduleChat | undefined,
+): OrchestratorMcpScheduledTask {
   return {
     scheduledTaskId: task.id,
     title: task.title,
@@ -298,6 +310,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     projectId: task.projectId,
     boundThreadId: task.threadId,
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
+    ...scheduledTaskEffectiveConfig(task, chat),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
@@ -1706,7 +1719,12 @@ const make = Effect.gen(function* () {
   };
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
-    readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly parent: {
+      readonly thread: Pick<
+        OrchestrationV2ThreadProjection["thread"],
+        "projectId" | "modelSelection" | "runtimeMode"
+      >;
+    };
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
@@ -2352,11 +2370,16 @@ const make = Effect.gen(function* () {
 
   const scheduledTaskWorkspaceStrategy = Effect.fn(
     "OrchestratorMcpService.scheduledTaskWorkspaceStrategy",
-  )(function* (boundToThread: boolean, projectId: ProjectId) {
-    if (boundToThread) return { type: "root" as const };
+  )(function* (
+    requested: NonNullable<OrchestratorMcpScheduleTaskInput["workspaceStrategy"]> | undefined,
+    projectId: ProjectId,
+  ) {
+    if (requested === undefined) return { type: "root" as const };
+    if (requested.type !== "worktree") return requested;
+    if (requested.baseRef !== undefined) return { ...requested, baseRef: requested.baseRef };
     const { workspaceRoot } = yield* requireProject(projectId);
     return {
-      type: "worktree" as const,
+      ...requested,
       baseRef: yield* resolveScheduledTaskBaseRef(workspaceRoot),
       startFromOrigin: true,
     };
@@ -2409,6 +2432,7 @@ const make = Effect.gen(function* () {
         live &&
           Option.isSome(modes) &&
           modes.value.every((mode) => withinLimits(caller.limits, mode)),
+        scheduleChatOf(Option.getOrUndefined(modes)),
       );
     },
   );
@@ -2455,25 +2479,58 @@ const make = Effect.gen(function* () {
     return task;
   });
 
+  const loadScheduleDestination = (scope: McpInvocationScope) => (threadId: ThreadId) =>
+    threadManagement.getThreadShell(threadId).pipe(
+      Effect.mapError(threadManagementFailure),
+      Effect.filterOrElse(
+        (shell): shell is OrchestrationV2ThreadShell => shell !== null && shell.deletedAt === null,
+        () => threadNotFound(threadManagement, scope, threadId, `Chat ${threadId} was not found.`),
+      ),
+    );
+  const scheduleChatFor = (task: ScheduledTask) =>
+    scheduledTaskRunModes(task).pipe(
+      Effect.option,
+      Effect.map((modes) => scheduleChatOf(Option.getOrUndefined(modes))),
+    );
+  const scheduleConfigDeps = (scope: McpInvocationScope): ScheduleConfigDeps => ({
+    resolveTarget: (input) =>
+      Effect.flatMap(loadProviders, (providers) =>
+        resolveTargetRechecking({ ...input, providers, cwd: undefined }),
+      ),
+    isProviderInstanceEnabledForProject: threadManagement.isProviderInstanceEnabledForProject,
+    loadChat: loadScheduleDestination(scope),
+    defaultWorkspace: scheduledTaskWorkspaceStrategy,
+  });
+
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
-      const bindToCurrentThread =
-        input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
-      if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
-        return yield* failure(
-          "invalid_request",
-          parent === undefined
-            ? "bindToCurrentThread needs an agent running inside a T3 thread."
-            : "bindToCurrentThread binds to this thread, which belongs to a different project.",
-        );
-      }
-      const modelSelection =
-        parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      const binding = yield* resolveScheduleBinding(
+        {
+          requestedMode: input.threadMode,
+          destinationThreadId: input.destinationThreadId,
+          bindToCurrentThread: input.bindToCurrentThread,
+          freshSession: input.freshSession,
+          existing: null,
+          callerThread: parent?.thread,
+          projectId,
+        },
+        loadScheduleDestination(scope),
+      );
+      const config = yield* resolveScheduleConfig(
+        {
+          request: input,
+          existing: null,
+          threadId: binding.threadId,
+          projectId,
+          limits,
+          base: parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project)),
+        },
+        scheduleConfigDeps(scope),
+      );
       // Never end on a lone high surrogate, which renders as a broken character.
       const derivedTitle = (input.prompt.split("\n")[0]?.trim() ?? "")
         .slice(0, 80)
@@ -2495,16 +2552,9 @@ const make = Effect.gen(function* () {
         enabled: input.enabled ?? true,
         schedule: input.schedule,
         projectId,
-        threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
-        threadMode: input.freshSession
-          ? "fresh_session"
-          : bindToCurrentThread
-            ? "continue"
-            : "new_thread",
-        workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
-        modelSelection,
-        runtimeMode: limits.runtimeMode,
-        interactionMode: limits.interactionMode,
+        threadId: binding.threadId,
+        threadMode: binding.threadMode,
+        ...config,
         createdBy: "agent",
         creationSource: "mcp",
         ...(commandId === undefined ? {} : { commandId }),
@@ -2544,13 +2594,15 @@ const make = Effect.gen(function* () {
             ),
           );
         return {
-          tasks: tasks
-            .filter(
+          tasks: yield* Effect.forEach(
+            tasks.filter(
               (task) =>
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
-            )
-            .map((task) => scheduledTaskSummary(task, false)),
+            ),
+            (task) =>
+              Effect.map(scheduleChatFor(task), (chat) => scheduledTaskSummary(task, false, chat)),
+          ),
         };
       },
     ),
@@ -2559,40 +2611,27 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        if (
-          input.bindToCurrentThread === true &&
-          (parent === undefined || parent.thread.projectId !== existing.projectId)
-        ) {
-          return yield* failure(
-            "invalid_request",
-            parent === undefined
-              ? "bindToCurrentThread needs an agent running inside a T3 thread."
-              : "bindToCurrentThread binds to this thread, which belongs to a different project.",
-          );
+        const projectId = input.projectId ?? existing.projectId;
+        if (projectId !== existing.projectId) {
+          yield* assertLiveCallerForOtherProject(scope, parent, projectId);
+          yield* requireProject(projectId);
         }
-        // A save keeps a bound thread unless the task goes back to new threads, so this pair
-        // would leave runs in the old thread.
-        if (
-          input.bindToCurrentThread === false &&
-          input.freshSession === true &&
-          existing.threadId !== null
-        ) {
-          return yield* failure(
-            "invalid_request",
-            "To move this task to a new thread with fresh sessions, first unbind it with bindToCurrentThread: false, then set freshSession: true in a second call.",
-          );
-        }
-        const threadId =
-          input.bindToCurrentThread === undefined
-            ? existing.threadId
-            : input.bindToCurrentThread && parent !== undefined
-              ? parent.thread.id
-              : null;
-        // Reset the workspace only when the binding flips, so unbinding cannot leave runs in the shared checkout.
-        const workspaceStrategy =
-          (threadId === null) === (existing.threadId === null)
-            ? existing.workspaceStrategy
-            : yield* scheduledTaskWorkspaceStrategy(threadId !== null, existing.projectId);
+        const { threadId, threadMode, clearThread } = yield* resolveScheduleBinding(
+          {
+            requestedMode: input.threadMode,
+            destinationThreadId: input.destinationThreadId,
+            bindToCurrentThread: input.bindToCurrentThread,
+            freshSession: input.freshSession,
+            existing: { ...existing, threadMode: scheduledTaskThreadMode(existing) },
+            callerThread: parent?.thread,
+            projectId,
+          },
+          loadScheduleDestination(scope),
+        );
+        const config = yield* resolveScheduleConfig(
+          { request: input, existing, threadId, projectId, limits, base: existing.modelSelection },
+          scheduleConfigDeps(scope),
+        );
         const upsertInput: ScheduledTaskUpsertInput = {
           id: existing.id,
           requireExisting: true,
@@ -2600,24 +2639,11 @@ const make = Effect.gen(function* () {
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
           schedule: input.schedule ?? existing.schedule,
-          projectId: existing.projectId,
+          projectId,
           threadId,
-          threadMode:
-            input.freshSession === undefined && input.bindToCurrentThread === undefined
-              ? scheduledTaskThreadMode(existing)
-              : (input.freshSession ??
-                  (input.bindToCurrentThread !== false &&
-                    scheduledTaskThreadMode(existing) === "fresh_session"))
-                ? "fresh_session"
-                : threadId === null &&
-                    (input.bindToCurrentThread === false ||
-                      scheduledTaskThreadMode(existing) === "new_thread")
-                  ? "new_thread"
-                  : "continue",
-          workspaceStrategy,
-          modelSelection: existing.modelSelection,
-          runtimeMode: existing.runtimeMode,
-          interactionMode: existing.interactionMode,
+          ...(clearThread ? { clearThread } : {}),
+          threadMode,
+          ...config,
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
@@ -2628,7 +2654,7 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
             ),
           );
-        return scheduledTaskSummary(task, false);
+        return scheduledTaskSummary(task, false, yield* scheduleChatFor(task));
       },
     ),
     deleteScheduledTask: Effect.fn("OrchestratorMcpService.deleteScheduledTask")(
@@ -2637,7 +2663,7 @@ const make = Effect.gen(function* () {
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
-          .delete({ id: existing.id })
+          .delete({ id: existing.id }, scope.thread?.threadId)
           .pipe(
             Effect.mapError((error) =>
               failure("orchestration_error", `Could not delete scheduled task: ${error.message}`),

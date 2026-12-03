@@ -6,6 +6,16 @@ import * as DesktopAppActivation from "../../app/DesktopAppActivation.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
+export const isPending = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.DESKTOP_APP_ACTIVATION_PENDING_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.appActivation.isPending")(function* (requestId) {
+    const activation = yield* DesktopAppActivation.DesktopAppActivation;
+    return yield* activation.isPending(requestId);
+  }),
+});
+
 export const setReady = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.DESKTOP_APP_ACTIVATION_READY_CHANNEL,
   payload: Schema.Boolean,

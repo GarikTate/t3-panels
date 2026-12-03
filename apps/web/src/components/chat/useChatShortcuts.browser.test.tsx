@@ -1,6 +1,6 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
@@ -87,6 +87,31 @@ function Chat(props: {
 
 // router: false because the chat shortcuts and the launcher stand-in never navigate.
 const options = { router: false } as const;
+
+function DisabledChat({ close }: { close: () => void }) {
+  useChatShortcuts({
+    enabled: false,
+    keybindings: [],
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: true,
+    composerRef: { current: null },
+    branchToolbarRef: { current: null },
+    closeThreadFind: close,
+    commands: {},
+    fallback: () => undefined,
+  });
+  return null;
+}
+
+it("leaves Escape untouched when the renderer does not own global shortcuts", async () => {
+  const close = vi.fn();
+  await using _screen = await render(<DisabledChat close={close} />, options);
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(event);
+  expect(close).not.toHaveBeenCalled();
+  expect(event.defaultPrevented).toBe(false);
+});
 
 it("leaves the launcher's letters to the launcher, in either case", async () => {
   const composerKeys: string[] = [];

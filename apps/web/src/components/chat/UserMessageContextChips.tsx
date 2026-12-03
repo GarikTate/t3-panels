@@ -8,6 +8,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { openMarkdownFileLink } from "~/markdownReading/openMarkdownLink";
 import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { use, type ReactNode } from "react";
@@ -89,7 +90,7 @@ function UserMessageMentionChip(props: {
           aria-label={gt("Preview {name}", { name: props.record.path })}
           data-markdown-copy={props.copyMarkdown}
           onClick={() => {
-            if (ctx.threadRef)
+            if (ctx.threadRef && !openMarkdownFileLink(ctx.threadRef, props.record.path))
               useRightPanelStore.getState().openFile(ctx.threadRef, props.record.path);
           }}
         >

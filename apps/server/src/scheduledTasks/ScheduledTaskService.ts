@@ -12,6 +12,8 @@ import {
   type ScheduledTaskDeleteResult,
   type ScheduledTaskGetWebhookDeliveryInput,
   type ScheduledTaskGetWebhookDeliveryResult,
+  type ScheduledTaskListRunThreadsInput,
+  type ScheduledTaskListRunThreadsResult,
   type ScheduledTaskListWebhookDeliveriesInput,
   type ScheduledTaskListWebhookDeliveriesResult,
   type ScheduledTaskRotateWebhookTokenInput,
@@ -57,10 +59,14 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { listScheduledTaskRunThreads } from "./ScheduledTaskRunHistory.ts";
+import { ensureKeptThreadsTable, recordKeptThread } from "./scheduledRunOwnershipSql.ts";
+import { scheduledTaskDeleteHooks } from "./scheduledTaskDelete.ts";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -281,6 +287,7 @@ export class ScheduledTaskService extends Context.Service<
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly delete: (
       input: ScheduledTaskDeleteInput,
+      callerThreadId?: ThreadId,
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
     /** Deletes only tasks that still target this thread, including their webhook deliveries. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
@@ -305,6 +312,9 @@ export class ScheduledTaskService extends Context.Service<
     readonly getWebhookDelivery: (
       input: ScheduledTaskGetWebhookDeliveryInput,
     ) => Effect.Effect<ScheduledTaskGetWebhookDeliveryResult, ScheduledTaskError>;
+    readonly listRunThreads: (
+      input: ScheduledTaskListRunThreadsInput,
+    ) => Effect.Effect<ScheduledTaskListRunThreadsResult, ScheduledTaskError>;
     /** Verifies, logs and dispatches; returns after logging while the run continues in the background. */
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
@@ -500,6 +510,8 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    yield* ServerSettings.ServerSettingsService;
+    yield* ensureKeptThreadsTable();
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -650,6 +662,7 @@ export const layer = Layer.effect(
     const saveTask = (
       task: ScheduledTask,
       requireExisting: boolean,
+      clearThread: boolean,
       /** The schedule this save read, when it left the schedule unchanged. */
       keptSchedule: ScheduledTask["schedule"] | null,
       /** The thread this save unbinds; any other stored thread is kept. */
@@ -720,9 +733,9 @@ export const layer = Layer.effect(
           schedule_json = excluded.schedule_json,
           project_id = excluded.project_id,
           -- A first run may bind the thread while this save is in flight, so a save
-          -- without a thread keeps any thread but the one it unbinds.
+          -- without a thread keeps any thread but the one it unbinds; an explicit clear unbinds any.
           thread_id = CASE
-            WHEN excluded.thread_mode = 'new_thread' THEN NULL
+            WHEN excluded.thread_mode = 'new_thread' OR ${clearThread ? 1 : 0} = 1 THEN NULL
             WHEN excluded.project_id != scheduled_tasks.project_id THEN excluded.thread_id
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
@@ -864,6 +877,9 @@ export const layer = Layer.effect(
         ),
     );
 
+    const keepThread = (threadId: ThreadId, taskId: ScheduledTaskId) =>
+      recordKeptThread(threadId, taskId).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+
     // Reads every run row but only the queued runs' messages, so the cost per
     // due interval tracks the thread's run count, not its transcript.
     const queuedOccurrence = Effect.fn("ScheduledTaskService.queuedOccurrence")(function* (
@@ -895,12 +911,18 @@ export const layer = Layer.effect(
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
-          UPDATE scheduled_tasks SET thread_id = ${threadId}
-          WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
-            AND project_id = ${task.projectId}
-            AND thread_id IS NULL AND thread_mode != 'new_thread'
-        `;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const bound = yield* sql`
+              UPDATE scheduled_tasks SET thread_id = ${threadId}
+              WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
+                AND project_id = ${task.projectId}
+                AND thread_id IS NULL AND thread_mode != 'new_thread'
+              RETURNING task_id
+            `;
+            if (bound.length > 0) yield* keepThread(threadId, task.id);
+          }),
+        );
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
       },
@@ -1496,8 +1518,10 @@ export const layer = Layer.effect(
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
       const threadMode = resolveThreadMode(input, existingTask);
-      const keptThreadId =
-        input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
+      const keptThreadId = input.clearThread
+        ? null
+        : (input.threadId ??
+          (input.unbindThread === true ? null : (existingTask?.threadId ?? null)));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
       const movedOffThread =
         existingTask !== null &&
@@ -1628,11 +1652,20 @@ export const layer = Layer.effect(
       yield* saveTask(
         task,
         input.requireExisting === true,
+        input.clearThread === true,
         scheduleUnchanged ? existingTask.schedule : null,
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );
       yield* notifyChanged;
+      // After the notify, so a failed kept write cannot hide a save that persisted.
+      if (task.threadId !== null) {
+        yield* keepThread(task.threadId, id).pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not record the task's chat.", { taskId: id, cause }),
+          ),
+        );
+      }
       return { task: (yield* findTask(id)) ?? task };
     });
 
@@ -1717,16 +1750,24 @@ export const layer = Layer.effect(
         { discard: true },
       );
 
-    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
+    const forkDelete = yield* scheduledTaskDeleteHooks({
+      activeRuns,
+      findTask,
+      pause: (id) => setEnabled({ id, enabled: false }),
+    });
+
+    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input, callerThreadId) =>
       deleteRow(input.id).pipe(
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(notifyChanged),
         Effect.as({ id: input.id }),
+        (stock) => forkDelete.delete(input.id, stock, callerThreadId),
       );
 
     const deleteForThread = Effect.fn("ScheduledTaskService.deleteForThread")(function* (
       threadId: ThreadId,
     ) {
+      const boundRuns = yield* forkDelete.boundTaskRuns(threadId);
       // Check the current binding in the transaction: an automation may have
       // been unbound or moved since thread deletion queued this cleanup.
       const removed = yield* sql
@@ -1750,6 +1791,7 @@ export const layer = Layer.effect(
         discard: true,
       });
       if (removed.length > 0) yield* notifyChanged;
+      yield* forkDelete.archiveRemovedRuns(boundRuns, removed);
     });
 
     const moveThreadTasks: ScheduledTaskService["Service"]["moveThreadTasks"] = Effect.fn(
@@ -1851,6 +1893,14 @@ export const layer = Layer.effect(
           taskError("Could not list webhook deliveries.", { taskId: input.id, cause }),
         ),
       );
+
+    const listRunThreads: ScheduledTaskService["Service"]["listRunThreads"] = Effect.fn(
+      "ScheduledTaskService.listRunThreads",
+    )(function* (input) {
+      return yield* listScheduledTaskRunThreads(input).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+    });
 
     const getWebhookDelivery: ScheduledTaskService["Service"]["getWebhookDelivery"] = Effect.fn(
       "ScheduledTaskService.getWebhookDelivery",
@@ -2709,6 +2759,7 @@ export const layer = Layer.effect(
       rotateWebhookToken,
       listWebhookDeliveries,
       getWebhookDelivery,
+      listRunThreads,
       triggerWebhook,
     });
   }),

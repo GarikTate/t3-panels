@@ -211,6 +211,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   freshContext: Schema.optionalKey(Schema.Boolean),
   /** Server saves and runs scheduled task `threadMode`; older servers ignore it. */
   scheduledTaskThreadModes: Schema.optionalKey(Schema.Boolean),
+  /** Server answers scheduledTasks.listRunThreads (T3 Panels). */
+  scheduledTaskRunThreads: Schema.optionalKey(Schema.Boolean),
+  /** Server answers scheduledTasks.runOwnership (T3 Panels). */
+  scheduledRunOwnership: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
   voiceTranscription: Schema.optionalKey(Schema.Boolean),
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),

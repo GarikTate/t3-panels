@@ -180,6 +180,12 @@ interface LiveShell {
   readonly origin: Persistence.ShellCacheOrigin | undefined;
 }
 
+const reloads = new Map<EnvironmentId, Effect.Effect<unknown>>();
+
+/** Reloads the environment shell instead of resuming it; false when none is running. */
+export const reloadEnvironmentShell = (environmentId: EnvironmentId) =>
+  Effect.suspend(() => reloads.get(environmentId)?.pipe(Effect.as(true)) ?? Effect.succeed(false));
+
 export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
@@ -212,6 +218,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // Only a server snapshot renews it; `snapshot-required` drops it.
   const origin = yield* Ref.make(cachedOrigin);
   const reloadRequests = yield* Queue.unbounded<void>();
+  const reload = Effect.andThen(Ref.set(origin, undefined), Queue.offer(reloadRequests, undefined));
+  reloads.set(environmentId, reload);
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => reloads.get(environmentId) === reload && reloads.delete(environmentId)),
+  );
   let defectRetries = 0;
   const latestLive = yield* Ref.make<Option.Option<LiveShell>>(Option.none());
   const persistence = yield* Queue.sliding<OrchestrationV2ShellSnapshot>(1);

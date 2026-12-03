@@ -9,6 +9,7 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { isElectron } from "~/env";
+import { isPopOutWindow } from "~/popOut/popOutBridge";
 import { isPreviewSupportedInRuntime } from "~/previewStateStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
@@ -66,7 +67,7 @@ export function isPreviewAvailableFor(environmentId: EnvironmentId): boolean {
 
 export function usePreviewAvailable(environmentId: EnvironmentId | null): boolean {
   const serverBrowser = useEnvironmentSupportsServerBrowser(environmentId);
-  return isPreviewSupportedInRuntime() || serverBrowser;
+  return !isPopOutWindow() && (isPreviewSupportedInRuntime() || serverBrowser);
 }
 
 export function rendersServerTabNatively(

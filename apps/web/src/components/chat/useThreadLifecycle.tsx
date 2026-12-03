@@ -37,6 +37,8 @@ import {
   isBackgroundWorkStopPending,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { useAcknowledgeThreadWoke, useThreadActions } from "../../hooks/useThreadActions";
+import { isStarredSubagent } from "../../starredSubagents/starredSubagents";
+import { useSetSubagentStarred } from "../../starredSubagents/useSetSubagentStarred";
 import { settleAndAdvance } from "../../settleAndAdvance";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -195,6 +197,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const navigate = useNavigate();
   const router = useRouter();
   const { settleThread, pinThread, confirmAndUnpinThread } = useThreadActions();
+  const setSubagentStarred = useSetSubagentStarred();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const switchGitRef = useAtomCommand(vcsEnvironment.switchRef, { reportFailure: false });
@@ -706,19 +709,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         }),
       );
     };
+  // Shared by the thread.settle shortcut and the chat header's Settle button.
+  const toggleActiveThreadSettled = () => {
+    if (!threadTriagePermitted(environmentId)) return false;
+    if (!activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+    if (activeThreadSettled) {
+      void handleUnsettleActiveThread();
+      return;
+    }
+    if (settleAndAdvance(activeThreadRef)) return;
+    void settleThread(activeThreadRef).then(
+      toastThreadActionFailure(m(msg("Failed to settle thread"))),
+    );
+  };
   const shortcuts = {
-    "thread.settle": () => {
-      if (!threadTriagePermitted(environmentId)) return false;
-      if (!activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
-      if (activeThreadSettled) {
-        void handleUnsettleActiveThread();
-        return;
-      }
-      if (settleAndAdvance(activeThreadRef)) return;
-      void settleThread(activeThreadRef).then(
-        toastThreadActionFailure(m(msg("Failed to settle thread"))),
-      );
-    },
+    "thread.settle": toggleActiveThreadSettled,
     "thread.pin": ({ event }) => {
       // An open project list pins its highlighted project with this key instead.
       if (
@@ -729,6 +734,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       }
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
       if (!activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (activeThreadShell.lineage.relationshipToParent === "subagent") {
+        void setSubagentStarred(activeThreadRef, !isStarredSubagent(activeThreadShell));
+        return;
+      }
       void (
         activeThreadPinned ? confirmAndUnpinThread(activeThreadRef) : pinThread(activeThreadRef)
       ).then(
@@ -752,6 +761,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   } satisfies ChatShortcutCommands;
   return {
     shortcuts,
+    activeThreadSettled,
+    canToggleActiveThreadSettled: serverConfigLoaded && activeThreadShell != null,
+    toggleActiveThreadSettled,
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
     // A Stop that went unanswered needs the user; one in progress is the thread's work.

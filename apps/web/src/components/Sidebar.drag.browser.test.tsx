@@ -9,6 +9,9 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useThreadSelectionStore } from "~/threadSelectionStore";
+import { SESSION_PANEL_DROP_EVENT } from "./chat/threadContextDrag";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -140,4 +143,103 @@ it("keeps focus in the search box when a click picks a search result", async () 
   expect(onSelect).toHaveBeenCalledOnce();
   // Picking clears the results; a focused result would drop focus, and its recovery scrolls the list.
   await expect.element(search).toHaveFocus();
+});
+
+it("drops the dragged search result into a panel even when another selected thread comes first", async () => {
+  await page.viewport(1400, 900);
+  const [first, second] = [threadWithHistory("visible", 1), threadWithHistory("search-target", 1)];
+  using _environment = installFakeEnvironment([first, second]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using app = await render(
+    <>
+      <div style={{ width: 350, height: 900 }}>
+        <AppRoot router={router} />
+      </div>
+      <section
+        data-session-panel-drop="drop-panel"
+        style={{ position: "fixed", left: 800, top: 200, width: 200, height: 200, zIndex: 100 }}
+      >
+        <div data-thread-context-drop="true" style={{ width: "100%", height: "100%" }}>
+          Panel composer
+        </div>
+      </section>
+    </>,
+    {
+      // AppRoot brings its own router.
+      router: false,
+    },
+  );
+  const folder = page.getByRole("button", { name: /^render/ });
+  await expect.element(folder).toBeInTheDocument();
+  // An earlier test in this file may have left the folder collapsed.
+  if (folder.element().getAttribute("aria-expanded") === "true") {
+    folder.element().focus();
+    await userEvent.keyboard("{Enter}");
+  }
+  await expect.element(folder).toHaveAttribute("aria-expanded", "false");
+  const secondRow = page.getByTestId("sidebar-row-folder").filter({ hasText: second.title });
+  await expect.element(secondRow).not.toBeInTheDocument();
+  await userEvent.fill(page.getByRole("combobox", { name: "Search threads" }), "search-target");
+  const result = page.getByRole("option", { name: /Thread search-target/ });
+  await expect.element(result).toBeVisible();
+  const previousSelection = useThreadSelectionStore.getState();
+  using _selection = {
+    [Symbol.dispose]: () => useThreadSelectionStore.setState(previousSelection),
+  };
+  await act(() => {
+    useThreadSelectionStore
+      .getState()
+      .toggleThread(scopedThreadKey({ environmentId: ENVIRONMENT_ID, threadId: first.id }));
+    useThreadSelectionStore
+      .getState()
+      .toggleThread(scopedThreadKey({ environmentId: ENVIRONMENT_ID, threadId: second.id }));
+  });
+  const panel = app.container.querySelector<HTMLElement>('[data-session-panel-drop="drop-panel"]')!;
+  const received: unknown[] = [];
+  panel.addEventListener(SESSION_PANEL_DROP_EVENT, (event) =>
+    received.push((event as CustomEvent).detail),
+  );
+  const bounds = result.element().getBoundingClientRect();
+  const pointer = (type: string, x: number, y: number) =>
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: x,
+      clientY: y,
+    });
+  using _release = {
+    [Symbol.dispose]: () => document.dispatchEvent(pointer("pointerup", -100, 100)),
+  };
+  await act(() => {
+    result.element().dispatchEvent(pointer("pointerdown", bounds.x + 10, bounds.y + 10));
+    document.dispatchEvent(pointer("pointermove", -100, 100));
+  });
+  await vi.waitFor(() => {
+    expect(
+      document.querySelector('body > div[aria-hidden="true"].pointer-events-none > span')
+        ?.textContent,
+    ).toBe(second.title);
+  });
+  await act(() => document.dispatchEvent(pointer("pointermove", 850, 250)));
+  expect(document.elementFromPoint(850, 250)?.closest("[data-session-panel-drop]")).toBe(panel);
+  expect(panel.hasAttribute("data-thread-context-over")).toBe(false);
+  await act(() => document.dispatchEvent(pointer("pointerup", 850, 250)));
+  expect(received).toEqual([
+    {
+      threadRef: { environmentId: ENVIRONMENT_ID, threadId: second.id },
+      target: { groupId: "drop-panel", side: "center" },
+    },
+  ]);
 });

@@ -47,6 +47,7 @@ import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ensureKeptThreadsTable } from "../scheduledTasks/scheduledRunOwnershipSql.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -3418,6 +3419,83 @@ it.effect("SQL list older settled threads below a cursor", () =>
       threadIds: [],
       counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("older-settled pages and counts skip owned runs only when asked", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureKeptThreadsTable();
+    for (const [index, threadId] of ["r1", "k1", "bound"].entries()) {
+      yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+        thread_id: threadId,
+        project_id: "p",
+        title: threadId,
+        default_provider: "codex",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_at: "2026-10-01T00:00:00.000Z",
+        updated_at: "2026-10-01T00:00:00.000Z",
+        archived_at: null,
+        deleted_at: null,
+        payload_json: JSON.stringify({
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          settledOverride: "settled",
+          settledAt: "2026-10-02T00:00:00.000Z",
+        }),
+      })}`;
+      // Each was created by a scheduler launch of task "t".
+      yield* sql`INSERT INTO orchestration_command_receipts ${sql.insert({
+        command_id: `scheduled-task:t:${index}:scheduled`,
+        aggregate_kind: "thread",
+        aggregate_id: threadId,
+        command_type: "thread.create",
+        accepted_at: "2026-10-01T00:00:00.000Z",
+        result_sequence: index + 1,
+        status: "accepted",
+        error: null,
+      })}`;
+    }
+    yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+      task_id: "t",
+      title: "task",
+      prompt: "Run task",
+      enabled: 1,
+      schedule_json: '{"type":"interval","everyMs":60000}',
+      project_id: "p",
+      thread_id: "bound",
+      thread_mode: "continue",
+      workspace_strategy_json: '{"type":"root"}',
+      model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+      runtime_mode: "full-access",
+      interaction_mode: "default",
+      created_by: "user",
+      creation_source: "web",
+      created_at: "2026-10-01T00:00:00.000Z",
+      updated_at: "2026-10-01T00:00:00.000Z",
+      next_run_at: null,
+      last_run_at: null,
+      last_run_status: "never",
+      last_run_error: null,
+      run_count: 0,
+    })}`;
+    yield* sql`INSERT INTO scheduled_task_kept_threads ${sql.insert({
+      thread_id: "k1",
+      task_id: "t",
+      kept_at: "2026-10-01T00:00:00.000Z",
+    })}`;
+    const list = (limit: number, excludeScheduledRuns?: boolean) =>
+      store.listOlderSettledThreads({
+        before: { settledAt: "2026-10-10T00:00:00.000Z" },
+        projectIds: [ProjectId.make("p")],
+        limit,
+        ...(excludeScheduledRuns === undefined ? {} : { excludeScheduledRuns }),
+      });
+    assert.sameMembers([...(yield* list(10, true)).threadIds], ["k1", "bound"]);
+    assert.deepEqual((yield* list(0, true)).counts, [{ projectId: ProjectId.make("p"), count: 2 }]);
+    assert.sameMembers([...(yield* list(10)).threadIds], ["r1", "k1", "bound"]);
+    assert.deepEqual((yield* list(0)).counts, [{ projectId: ProjectId.make("p"), count: 3 }]);
   }).pipe(Effect.provide(layerTest)),
 );
 

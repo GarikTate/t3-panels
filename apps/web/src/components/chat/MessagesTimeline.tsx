@@ -1277,6 +1277,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
 
   const registerTimeline = canvas?.registerTimeline;
+  const isCurrentTimelineData = useStableCallback((data: unknown) => data === rows);
   const shouldPreserveReadingPosition = useStableCallback(
     () =>
       !liveFollowEnabled &&
@@ -1313,6 +1314,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     let scheduledData: unknown = null;
     const scheduleContentSizeChanged = () => {
       if (!list) return;
+      // getState reads layout; a queued frame for the current rows already covers this change.
+      if (contentSizeFrame !== null && isCurrentTimelineData(scheduledData)) return;
       const laidOutData = list.getState().data;
       if (contentSizeFrame !== null) {
         if (scheduledData === laidOutData) return;

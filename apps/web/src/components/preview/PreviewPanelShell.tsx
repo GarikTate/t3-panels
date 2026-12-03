@@ -54,14 +54,23 @@ function ResizablePreviewPanelShell(props: PreviewPanelShellProps) {
 }
 
 // Prefers the element focus entered the panel from, falling back to the panel toggle.
-function returnFocus(host: HTMLElement, origin: HTMLElement | null) {
+function focusOwner(host: HTMLElement) {
+  return host.closest<HTMLElement>("[data-session-panel-key]") ?? host.ownerDocument;
+}
+
+function returnFocus(host: HTMLElement, origin: HTMLElement | null, owner = focusOwner(host)) {
   const { ownerDocument } = host;
   // focus() is a no-op on a disabled origin, so activeElement says whether it took.
-  if (origin?.isConnected && !host.contains(origin) && canReturnFocusTo(origin)) {
+  if (
+    origin?.isConnected &&
+    !host.contains(origin) &&
+    focusOwner(origin) === owner &&
+    canReturnFocusTo(origin)
+  ) {
     origin.focus({ preventScroll: true });
     if (ownerDocument.activeElement === origin) return true;
   }
-  const toggle = ownerDocument.querySelector<HTMLButtonElement>("[data-right-panel-toggle]");
+  const toggle = owner.querySelector<HTMLButtonElement>("[data-right-panel-toggle]");
   toggle?.focus();
   return toggle !== null && ownerDocument.activeElement === toggle;
 }
@@ -126,10 +135,11 @@ function PreviewPanelShellFrame(
     return () => {
       if (!host.contains(host.ownerDocument.activeElement) && !returnedFocus.current) return;
       const origin = focusOrigin.current;
+      const owner = focusOwner(host);
       // Unmount moves the toggle; restore focus at its committed location if removal sent focus to body.
       queueMicrotask(() => {
         if (host.ownerDocument.activeElement === host.ownerDocument.body) {
-          returnFocus(host, origin);
+          returnFocus(host, origin, owner);
         }
       });
     };

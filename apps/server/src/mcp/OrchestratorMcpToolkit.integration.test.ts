@@ -16,13 +16,18 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
+  type ScheduledTask,
+  ScheduledTaskId,
+  type ScheduledTaskUpsertInput,
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -44,6 +49,8 @@ import {
   decodeProviderReplayNdjson,
   materializeReplayTranscriptWorkspace,
 } from "@t3tools/provider-testing/replayTranscript";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -52,6 +59,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -200,6 +208,7 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
     rotateWebhookToken: () => Effect.die("unused in this test"),
     listWebhookDeliveries: () => Effect.die("unused in this test"),
     getWebhookDelivery: () => Effect.die("unused in this test"),
+    listRunThreads: () => Effect.die("unused in this test"),
     triggerWebhook: () => Effect.die("unused in this test"),
   }),
 );
@@ -810,6 +819,647 @@ describe("orchestrator MCP toolkit", () => {
             .map(({ threadId }) => threadId),
         ).toEqual([delegated.childThreadId]);
       }).pipe(Effect.provide(layerTest));
+    }),
+  );
+});
+
+describe("schedule_task", () => {
+  const p1 = ProjectId.make("p-1");
+  const p2 = ProjectId.make("p-2");
+  const claudeInstanceId = ProviderInstanceId.make("claude");
+  const haiku = { instanceId: claudeInstanceId, model: "claude-haiku-5-5" } as const;
+  const callerSelection = { instanceId: codexInstanceId, model: "gpt-6" } as const;
+  const destSelection = { instanceId: codexInstanceId, model: "gpt-5.4" } as const;
+  const chat = (
+    id: string,
+    projectId: ProjectId,
+    state: { archived?: boolean; runtimeMode?: "approval-required" } = {},
+  ) => ({
+    ...liveThreadShell(ThreadId.make(id), { runtimeMode: state.runtimeMode ?? "full-access" }),
+    projectId,
+    modelSelection: callerSelection,
+    archivedAt: state.archived === true ? DateTime.makeUnsafe("2026-11-01T00:00:00.000Z") : null,
+  });
+  const chats = new Map(
+    [
+      chat("chat-caller", p1),
+      {
+        ...chat("chat-dest", p1),
+        modelSelection: destSelection,
+        worktreePath: "/repo/p-1/.worktrees/dest",
+        branch: "t3/dest",
+      },
+      chat("chat-other", p2),
+      chat("chat-archived", p1, { archived: true }),
+      chat("chat-restricted", p1, { runtimeMode: "approval-required" }),
+    ].map((shell) => [shell.id, shell]),
+  );
+  const providers = [
+    {
+      ...makeProviderSnapshot({
+        instanceId: codexInstanceId,
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-6",
+      }),
+      models: ["gpt-6", "gpt-5.4"].map((slug) => ({
+        slug,
+        name: slug,
+        isCustom: false,
+        capabilities: null,
+      })),
+    },
+    {
+      ...makeProviderSnapshot({
+        instanceId: claudeInstanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        model: "claude-haiku-5-5",
+      }),
+      supportedRuntimeModes: ["approval-required", "auto-accept-edits"] as const,
+    },
+  ];
+  const base: ScheduledTask = {
+    id: ScheduledTaskId.make("task-1"),
+    title: "Nightly",
+    prompt: "Check the build",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 3_600_000 },
+    projectId: p1,
+    threadId: null,
+    threadMode: "new_thread",
+    workspaceStrategy: { type: "root" },
+    modelSelection: haiku,
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    createdBy: "agent",
+    creationSource: "mcp",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+  };
+  const boundTo = (id: string): ScheduledTask => ({
+    ...base,
+    threadId: ThreadId.make(id),
+    threadMode: "continue",
+  });
+  const freshBoundTo = (id: string): ScheduledTask => ({
+    ...boundTo(id),
+    threadMode: "fresh_session",
+  });
+  const unboundContinue: ScheduledTask = { ...base, threadMode: "continue" };
+  const newThreadTask = base;
+
+  const callerScope: McpInvocationContext.McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:schedule-task"),
+    requestNamespace: "provider:chat-caller",
+    thread: {
+      threadId: ThreadId.make("chat-caller"),
+      providerSessionId: "provider:chat-caller",
+      providerInstanceId: codexInstanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 1,
+  };
+  const clientScope: McpInvocationContext.McpInvocationScope = {
+    ...callerScope,
+    requestNamespace: "client:schedule-task",
+    thread: undefined,
+    client: { sessionId: "schedule-task", label: "Claude Code", access: "full-access" },
+  };
+  const restrictedScope: McpInvocationContext.McpInvocationScope = {
+    ...callerScope,
+    requestNamespace: "provider:chat-restricted",
+    thread: {
+      ...callerScope.thread!,
+      threadId: ThreadId.make("chat-restricted"),
+      providerSessionId: "provider:chat-restricted",
+    },
+  };
+
+  const run = (
+    existing: ScheduledTask | null,
+    { caller, tool = "schedule_task", ...args }: Record<string, unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const upserts = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+      const layer = McpHttpServer.layerOrchestratorToolkit.pipe(
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(
+          Layer.mock(GitVcsDriver.GitVcsDriver)({
+            resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+            resolveDefaultBranchName: () => Effect.succeed("main"),
+            resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
+          }),
+        ),
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(chats.get(threadId) ?? null),
+            getThreadRecords: (threadId) =>
+              Effect.succeed(idleThreadProjection(chats.get(threadId)!)),
+            // Project p-2 turns Codex off, so a p-1 caller's model is unavailable there.
+            isProviderInstanceEnabledForProject: (input) =>
+              Effect.succeed(!(input.projectId === p2 && input.instanceId === codexInstanceId)),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed(providers),
+            refreshInstance: () => Effect.succeed(providers),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+            list: () => Effect.succeed([codexInstanceId, claudeInstanceId]),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+            list: () => Effect.succeed({ tasks: existing === null ? [] : [existing] }),
+            upsert: (input) =>
+              Ref.update(upserts, (all) => [...all, input]).pipe(
+                Effect.as({ task: existing ?? base }),
+              ),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectService.ProjectService)({
+            getById: (id) =>
+              Effect.succeedSome({
+                id,
+                workspaceRoot: `/repo/${id}`,
+                defaultModelSelection: codexSelection,
+              } as never),
+          }),
+        ),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+      );
+      const result = yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        return yield* server
+          .callTool({
+            name: tool as string,
+            arguments:
+              tool !== "schedule_task"
+                ? args
+                : existing === null
+                  ? {
+                      prompt: "Check the build",
+                      schedule: { type: "interval", everyMs: 3_600_000 },
+                      ...(caller === "client" ? { projectId: p1 } : {}),
+                      ...args,
+                    }
+                  : { scheduledTaskId: existing.id, ...args },
+          })
+          .pipe(
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              caller === "client"
+                ? clientScope
+                : caller === "restricted"
+                  ? restrictedScope
+                  : callerScope,
+            ),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      }).pipe(Effect.provide(layer));
+      return { result, upserts: yield* Ref.get(upserts) };
+    });
+
+  it.effect.each([
+    {
+      label: "create new_thread",
+      existing: null,
+      args: { threadMode: "new_thread" },
+      expected: { threadMode: "new_thread", threadId: null },
+    },
+    {
+      label: "create continue + destination",
+      existing: null,
+      args: { threadMode: "continue", destinationThreadId: "chat-dest" },
+      expected: { threadMode: "continue", threadId: "chat-dest" },
+    },
+    {
+      label: "create continue from a chat",
+      existing: null,
+      args: { threadMode: "continue" },
+      expected: { threadMode: "continue", threadId: "chat-caller" },
+    },
+    {
+      label: "create continue, client caller",
+      existing: null,
+      args: { threadMode: "continue", caller: "client" },
+      expected: { threadMode: "continue", threadId: null },
+    },
+    {
+      label: "continue on bound continue keeps its chat (E2)",
+      existing: boundTo("chat-dest"),
+      args: { threadMode: "continue" },
+      expected: { threadMode: "continue", threadId: "chat-dest" },
+    },
+    {
+      label: "continue on unbound continue stays unbound (G15)",
+      existing: unboundContinue,
+      args: { threadMode: "continue" },
+      expected: { threadMode: "continue", threadId: null },
+    },
+    {
+      label: "destination moves a bound task",
+      existing: boundTo("chat-dest"),
+      args: { destinationThreadId: "chat-caller" },
+      expected: { threadMode: "continue", threadId: "chat-caller" },
+    },
+    {
+      label: "new_thread to continue binds caller",
+      existing: newThreadTask,
+      args: { threadMode: "continue" },
+      expected: { threadMode: "continue", threadId: "chat-caller" },
+    },
+    {
+      label: "continue to new_thread unbinds",
+      existing: boundTo("chat-dest"),
+      args: { threadMode: "new_thread" },
+      expected: { threadMode: "new_thread", threadId: null },
+    },
+    {
+      label: "legacy fresh task gains memory",
+      existing: freshBoundTo("chat-dest"),
+      args: { threadMode: "continue" },
+      expected: { threadMode: "continue", threadId: "chat-dest" },
+    },
+    {
+      label: "freshSession on update is no longer dropped",
+      existing: boundTo("chat-dest"),
+      args: { freshSession: true },
+      expected: { threadMode: "fresh_session", threadId: "chat-dest" },
+    },
+    {
+      label: "unbind + fresh in one call",
+      existing: boundTo("chat-dest"),
+      args: { bindToCurrentThread: false, freshSession: true },
+      expected: { threadMode: "fresh_session", threadId: null, clearThread: true },
+    },
+    {
+      label: "project move with new_thread",
+      existing: boundTo("chat-dest"),
+      args: { projectId: "p-2", threadMode: "new_thread" },
+      expected: {
+        threadMode: "new_thread",
+        threadId: null,
+        projectId: "p-2",
+        workspaceStrategy: { type: "root" },
+      },
+    },
+    {
+      label: "agent new_thread task with no workspace is stored as root (H1)",
+      existing: null,
+      args: { threadMode: "new_thread" },
+      expected: { workspaceStrategy: { type: "root" } },
+    },
+    {
+      label: "legacy bindToCurrentThread:false create is stored as root (J15)",
+      existing: null,
+      args: { bindToCurrentThread: false },
+      expected: { workspaceStrategy: { type: "root" } },
+    },
+    {
+      label: "an update that unbinds keeps root (H1)",
+      existing: boundTo("chat-dest"),
+      args: { threadMode: "new_thread" },
+      expected: { workspaceStrategy: { type: "root" } },
+    },
+    {
+      label: "an explicit worktree keeps its base branch",
+      existing: null,
+      args: {
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+      },
+      expected: { workspaceStrategy: { type: "worktree", baseRef: "main" } },
+    },
+    {
+      label: "an explicit worktree still gets a base branch",
+      existing: null,
+      args: { threadMode: "new_thread", workspaceStrategy: { type: "worktree" } },
+      expected: { workspaceStrategy: { type: "worktree", baseRef: "origin/main" } },
+    },
+    {
+      label: "an explicit existing checkout is kept",
+      existing: null,
+      args: {
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt-1" },
+      },
+      expected: {
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt-1" },
+      },
+    },
+    {
+      label: "project move with destination there",
+      existing: boundTo("chat-dest"),
+      args: { projectId: "p-2", destinationThreadId: "chat-other" },
+      expected: { threadMode: "continue", threadId: "chat-other", projectId: "p-2" },
+    },
+  ])("$label", ({ existing, args, expected }) =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(existing, args);
+      expect(result.isError).not.toBe(true);
+      expect(upserts).toHaveLength(1);
+      expect(upserts[0]).toMatchObject(expected);
+    }),
+  );
+
+  const bound = boundTo("chat-dest");
+  it.effect.each([
+    {
+      existing: bound,
+      args: { threadMode: "new_thread", destinationThreadId: "chat-dest" },
+      needle: "destinationThreadId",
+    },
+    {
+      existing: bound,
+      args: { threadMode: "new_thread", bindToCurrentThread: true },
+      needle: "bindToCurrentThread",
+    },
+    {
+      existing: bound,
+      args: { threadMode: "new_thread", freshSession: true },
+      needle: "freshSession",
+    },
+    {
+      existing: bound,
+      args: { threadMode: "continue", bindToCurrentThread: false },
+      needle: "bindToCurrentThread",
+    },
+    {
+      existing: bound,
+      args: { threadMode: "continue", freshSession: true },
+      needle: "freshSession",
+    },
+    {
+      existing: bound,
+      args: { destinationThreadId: "chat-dest", bindToCurrentThread: true },
+      needle: "different chat",
+    },
+    {
+      existing: bound,
+      args: { destinationThreadId: "chat-dest", bindToCurrentThread: false },
+      needle: "bindToCurrentThread: false",
+    },
+    // The fixture task is bound, so it cannot keep its chat in another project.
+    { existing: bound, args: { projectId: "p-2" }, needle: "project" },
+    {
+      existing: bound,
+      args: { threadMode: "continue", destinationThreadId: "chat-other" },
+      needle: "project",
+    },
+    {
+      existing: bound,
+      args: { threadMode: "continue", destinationThreadId: "chat-archived" },
+      needle: "archived",
+    },
+    {
+      existing: null,
+      args: { threadMode: "new_thread", destinationThreadId: "chat-dest" },
+      needle: "destinationThreadId",
+    },
+    {
+      existing: null,
+      args: { threadMode: "new_thread", bindToCurrentThread: true },
+      needle: "bindToCurrentThread",
+    },
+    {
+      existing: null,
+      args: { threadMode: "continue", freshSession: true },
+      needle: "freshSession",
+    },
+    {
+      existing: null,
+      args: { destinationThreadId: "chat-caller", bindToCurrentThread: false },
+      needle: "bindToCurrentThread: false",
+    },
+    {
+      existing: null,
+      args: { threadMode: "continue", destinationThreadId: "chat-archived" },
+      needle: "archived",
+    },
+    // The calling chat is in p-1, so it cannot be a p-2 task's chat.
+    { existing: null, args: { projectId: "p-2", threadMode: "continue" }, needle: "project" },
+    {
+      existing: null,
+      args: { threadMode: "continue", destinationThreadId: "chat-missing" },
+      needle: "chat-missing",
+      code: "thread_not_found",
+    },
+  ])("refuses %# naming $needle", ({ existing, args, needle, code }) =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(existing, args);
+      expect(result.isError).toBe(true);
+      const failure = JSON.parse((result.content[0] as { type: "text"; text: string }).text);
+      expect(failure.code).toBe(code ?? "invalid_request");
+      expect(failure.message).toContain(needle);
+      expect(upserts).toEqual([]);
+    }),
+  );
+
+  const failureOf = (result: { readonly content: ReadonlyArray<unknown> }) =>
+    JSON.parse((result.content[0] as { type: "text"; text: string }).text) as {
+      code: string;
+      message: string;
+    };
+  const haikuTarget = { providerInstanceId: "claude", model: "claude-haiku-5-5" };
+
+  it.effect(
+    "a prompt-only edit from a differently configured caller keeps the task's target, workspace and modes (E6)",
+    () =>
+      Effect.gen(function* () {
+        const { result, upserts } = yield* run(base, { prompt: "Check the deploy" });
+        expect(result.isError).not.toBe(true);
+        expect(upserts).toHaveLength(1);
+        expect(upserts[0]).toMatchObject({
+          prompt: "Check the deploy",
+          modelSelection: haiku,
+          workspaceStrategy: { type: "root" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+        });
+      }),
+  );
+
+  it.effect("creates a Haiku task at approval-required from a full-access caller (G5)", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(null, {
+        threadMode: "new_thread",
+        target: haikuTarget,
+        runtimeMode: "approval-required",
+      });
+      expect(result.isError).not.toBe(true);
+      expect(upserts[0]?.modelSelection).toMatchObject(haiku);
+      expect(upserts[0]?.runtimeMode).toBe("approval-required");
+      expect(result.structuredContent).toMatchObject({ settingsFrom: "task" });
+    }),
+  );
+
+  it.effect("refuses an unknown model and saves nothing", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(null, {
+        threadMode: "new_thread",
+        target: { providerInstanceId: "claude", model: "claude-nonexistent" },
+      });
+      expect(result.isError).toBe(true);
+      expect(failureOf(result).code).toBe("model_unavailable");
+      expect(upserts).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses a provider disabled for the task's project (E9)", () =>
+    Effect.gen(function* () {
+      // The caller's Codex model is inherited, but p-2 turns Codex off.
+      const { result, upserts } = yield* run(null, { projectId: "p-2", threadMode: "new_thread" });
+      expect(result.isError).toBe(true);
+      expect(failureOf(result).code).toBe("provider_unavailable");
+      expect(upserts).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses moving a task into a project that turns its provider off", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(
+        { ...base, modelSelection: codexSelection },
+        { projectId: "p-2" },
+      );
+      expect(result.isError).toBe(true);
+      expect(failureOf(result).code).toBe("provider_unavailable");
+      expect(upserts).toEqual([]);
+    }),
+  );
+
+  it.effect("a new target steps a kept runtime mode down to what its provider offers", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(
+        { ...base, modelSelection: codexSelection, runtimeMode: "auto" },
+        { target: haikuTarget },
+      );
+      expect(result.isError).not.toBe(true);
+      expect(upserts[0]).toMatchObject({ modelSelection: haiku, runtimeMode: "auto-accept-edits" });
+    }),
+  );
+
+  it.effect("a client caller with no thread inherits the project's default model (E9)", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(null, { caller: "client", threadMode: "new_thread" });
+      expect(result.isError).not.toBe(true);
+      expect(upserts[0]?.modelSelection).toEqual(codexSelection);
+    }),
+  );
+
+  it.effect("refuses a runtime mode above the caller's ceiling", () =>
+    Effect.gen(function* () {
+      for (const existing of [null, base]) {
+        const { result, upserts } = yield* run(existing, {
+          caller: "restricted",
+          ...(existing === null ? { threadMode: "new_thread" } : {}),
+          runtimeMode: "full-access",
+        });
+        expect(result.isError).toBe(true);
+        expect(failureOf(result).code).toBe("runtime_mode_escalation_denied");
+        expect(upserts).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect("a restricted caller cannot bind a task to a broader-mode chat (E7)", () =>
+    Effect.gen(function* () {
+      for (const existing of [null, base]) {
+        const { result, upserts } = yield* run(existing, {
+          caller: "restricted",
+          threadMode: "continue",
+          destinationThreadId: "chat-dest",
+        });
+        expect(result.isError).toBe(true);
+        expect(failureOf(result).code).toBe("runtime_mode_escalation_denied");
+        expect(upserts).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect("a bound task refuses target, workspace and modes (D4)", () =>
+    Effect.gen(function* () {
+      const fields = [
+        { target: haikuTarget },
+        { workspaceStrategy: { type: "root" } },
+        { runtimeMode: "approval-required" },
+        { interactionMode: "plan" },
+      ];
+      const calls = [
+        ...fields.map((args) => ({ existing: boundTo("chat-dest"), args })),
+        // This call binds the task, so the fields are refused too.
+        { existing: null, args: { threadMode: "continue", runtimeMode: "approval-required" } },
+      ];
+      for (const { existing, args } of calls) {
+        const { result, upserts } = yield* run(existing, args);
+        expect(result.isError).toBe(true);
+        expect(failureOf(result)).toMatchObject({
+          code: "invalid_request",
+          message:
+            "A same-session task uses its chat's model, workspace and modes. Change the chat instead.",
+        });
+        expect(upserts).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect("an unbound continue task that has not run accepts them", () =>
+    Effect.gen(function* () {
+      const { result, upserts } = yield* run(unboundContinue, {
+        target: { providerInstanceId: "codex", model: "gpt-5.4" },
+        workspaceStrategy: { type: "root", branch: "nightly" },
+        runtimeMode: "auto",
+        interactionMode: "plan",
+      });
+      expect(result.isError).not.toBe(true);
+      expect(upserts[0]).toMatchObject({
+        threadMode: "continue",
+        threadId: null,
+        modelSelection: destSelection,
+        workspaceStrategy: { type: "root", branch: "nightly" },
+        runtimeMode: "auto",
+        interactionMode: "plan",
+      });
+    }),
+  );
+
+  it.effect("a bound task reports its chat's settings", () =>
+    Effect.gen(function* () {
+      const { result } = yield* run(boundTo("chat-dest"), { tool: "list_scheduled_tasks" });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        tasks: [
+          {
+            threadMode: "continue",
+            settingsFrom: "chat",
+            model: destSelection,
+            runtimeMode: "full-access",
+            workspaceStrategy: {
+              type: "existing_worktree",
+              worktreePath: "/repo/p-1/.worktrees/dest",
+              branch: "t3/dest",
+            },
+            worktreePath: "/repo/p-1/.worktrees/dest",
+            branch: "t3/dest",
+          },
+        ],
+      });
     }),
   );
 });

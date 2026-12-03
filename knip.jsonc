@@ -97,6 +97,8 @@
         "src/preview-pick-preload.ts!",
         "src/preview-pip-preload.ts!",
         "src/mac-permission-preload.ts!",
+        "scripts/state-backup-runtime.mjs!",
+        "scripts/state-backup-helper.mjs!",
         "src/preview/Annotation.css!",
       ],
       // The injected runtime resolves Playwright by string; release tooling runs

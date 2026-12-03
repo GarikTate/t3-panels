@@ -1,0 +1,34 @@
+/* One flash on the panel a link landed on. Only opacity animates, once, so it stays on the compositor. */
+[data-session-panel-flash] {
+  border: 2px solid var(--ring);
+  background-color: color-mix(in oklab, var(--ring) 10%, transparent);
+  box-shadow: inset 0 0 16px color-mix(in oklab, var(--ring) 40%, transparent);
+  opacity: 0;
+  animation: session-panel-flash 700ms;
+}
+
+/* Full strength through the landing's own render frames, then a fade. */
+@keyframes session-panel-flash {
+  from,
+  40% {
+    opacity: 1;
+    animation-timing-function: ease-in;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes session-panel-flash-hold {
+  from,
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-session-panel-flash] {
+    box-shadow: none;
+    animation: session-panel-flash-hold 700ms step-end;
+  }
+}

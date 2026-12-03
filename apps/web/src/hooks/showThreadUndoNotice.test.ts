@@ -90,6 +90,25 @@ describe("thread undo notice", () => {
     expect(cancelAnnouncement).toHaveBeenCalledWith("thread-undo-notice");
   });
 
+  it("summarizes with a label in place of the verb and still groups by action", () => {
+    const { options } = setup();
+    vi.mocked(announce).mockClear();
+    showThreadUndoNotice({ ...options, shownAction: "Unstarred" });
+    expect(announce).toHaveBeenLastCalledWith(
+      expect.stringMatching(/^Unstarred 1 thread, /),
+      "thread-undo-notice",
+    );
+    showThreadUndoNotice({ ...options, claim: ThreadUndo.begin("pin", "env/plain") });
+    expect(notice()).toMatchObject({ shownAction: "Unpinned", count: 2 });
+    // A mixed group never claims every thread was unstarred.
+    showThreadUndoNotice({
+      ...options,
+      claim: ThreadUndo.begin("pin", "env/starred"),
+      shownAction: "Unstarred",
+    });
+    expect(notice()).toMatchObject({ shownAction: "Unpinned", count: 3 });
+  });
+
   it("announces that the undo happened, naming the undone action", async () => {
     const { options } = setup();
     showThreadUndoNotice(options);

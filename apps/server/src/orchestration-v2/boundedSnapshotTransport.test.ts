@@ -45,6 +45,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ScheduledRunOwnership from "../scheduledTasks/ScheduledRunOwnership.ts";
+import { EMPTY_SCHEDULED_RUN_OWNERSHIP } from "../scheduledTasks/scheduledRunOwnershipSql.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as OrchestrationHttp from "./http.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -400,6 +402,9 @@ const TestLayer = Layer.mergeAll(
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
   Layer.mock(ProjectStore.ProjectStoreV2)({}),
   Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
+  Layer.mock(ScheduledRunOwnership.ScheduledRunOwnership)({
+    snapshotState: Effect.succeed(EMPTY_SCHEDULED_RUN_OWNERSHIP),
+  }),
 ).pipe(Layer.provideMerge(store));
 
 const withHttp = <A>(use: (get: (path: string) => Promise<Response>) => Promise<A>) =>

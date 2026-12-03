@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 
 import {
   DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
+  DESKTOP_APP_ACTIVATION_REQUEST_TIMEOUT_MS,
   DesktopAppActivationRequest,
   type DesktopAppActivationResponse,
 } from "@t3tools/contracts";
@@ -25,14 +26,17 @@ import * as Scope from "effect/Scope";
 import type * as Electron from "electron";
 
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { DESKTOP_APP_ACTIVATION_REQUEST_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import { DesktopAppActivationBroker } from "./DesktopAppActivationBroker.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
+import { resolveNewChatPromptRef } from "./DesktopNewChatPromptRef.ts";
+import { registerSessionLinkProtocol } from "./DesktopSessionLinks.ts";
 
 const MAX_REQUEST_BYTES = 64 * 1024;
-const REQUEST_TIMEOUT_MS = 15_000;
 const isDesktopAppActivationRequest = Schema.is(DesktopAppActivationRequest);
 
 export class DesktopAppActivationStartError extends Schema.TaggedError<DesktopAppActivationStartError>()(
@@ -46,6 +50,11 @@ export class DesktopAppActivationStartError extends Schema.TaggedError<DesktopAp
     return `Could not start the desktop app control socket at ${this.address}.`;
   }
 }
+
+class DesktopSessionLinkRegistrationError extends Schema.TaggedError<DesktopSessionLinkRegistrationError>()(
+  "DesktopSessionLinkRegistrationError",
+  { cause: Schema.Defect() },
+) {}
 
 interface RunningControlServer {
   readonly reclaim: () => Promise<void>;
@@ -289,6 +298,8 @@ export class DesktopAppActivation extends Context.Service<
     readonly start: Effect.Effect<void, DesktopAppActivationStartError, Scope.Scope>;
     readonly setRendererReady: (ready: boolean) => Effect.Effect<void>;
     readonly complete: (response: DesktopAppActivationResponse) => Effect.Effect<void>;
+    readonly receiveSessionLink: (href: string) => Effect.Effect<void>;
+    readonly isPending: (requestId: string) => Effect.Effect<boolean>;
   }
 >()("@t3tools/desktop/app/DesktopAppActivation") {}
 
@@ -299,6 +310,8 @@ export const make = Effect.gen(function* () {
   const desktopEnvironment = yield* DesktopEnvironment.DesktopEnvironment;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const electronApp = yield* ElectronApp.ElectronApp;
+  const dialog = yield* ElectronDialog.ElectronDialog;
   const path = yield* Path.Path;
   const userId = yield* HostProcess.UserId;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -313,7 +326,7 @@ export const make = Effect.gen(function* () {
   let detachRendererListeners: (() => void) | null = null;
 
   const broker = new DesktopAppActivationBroker({
-    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    requestTimeoutMs: DESKTOP_APP_ACTIVATION_REQUEST_TIMEOUT_MS,
     activate: () => {
       void runPromise(
         desktopWindow.activate.pipe(
@@ -331,6 +344,27 @@ export const make = Effect.gen(function* () {
   };
 
   return DesktopAppActivation.of({
+    isPending: Effect.fn("DesktopAppActivation.isPending")((requestId: string) =>
+      Effect.sync(() => broker.isPending(requestId)),
+    ),
+    receiveSessionLink: Effect.fn("DesktopAppActivation.receiveSessionLink")(function* (link) {
+      const href = yield* resolveNewChatPromptRef(link);
+      const response = yield* Effect.promise(() =>
+        broker.request({
+          version: DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
+          requestId: NodeCrypto.randomUUID(),
+          type: "open-thread",
+          href,
+        }),
+      );
+      if (!response.ok) {
+        yield* logWarning("failed to open session link", {
+          code: response.code,
+          message: response.message,
+        });
+        yield* dialog.showErrorBox("Could not open session", response.message);
+      }
+    }),
     start: Effect.acquireRelease(
       Effect.tryPromise({
         try: () =>
@@ -353,7 +387,29 @@ export const make = Effect.gen(function* () {
           ),
           Effect.ensuring(Effect.sync(() => broker.close())),
         ),
-    ).pipe(Effect.asVoid),
+    ).pipe(
+      Effect.tap(() =>
+        Effect.tryPromise({
+          try: () =>
+            registerSessionLinkProtocol(desktopEnvironment, {
+              setAsDefaultProtocolClient: (scheme) =>
+                runPromise(electronApp.setAsDefaultProtocolClient(scheme)),
+            }),
+          catch: (cause) => new DesktopSessionLinkRegistrationError({ cause }),
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              yield* logWarning("session-link registration failed", { cause });
+              yield* dialog.showErrorBox(
+                "Session links unavailable",
+                "Could not register the T3 Panels session-link handler.",
+              );
+            }),
+          ),
+        ),
+      ),
+      Effect.asVoid,
+    ),
     setRendererReady: Effect.fn("DesktopAppActivation.setRendererReady")(function* (ready) {
       if (!ready) {
         clearRegisteredRenderer();

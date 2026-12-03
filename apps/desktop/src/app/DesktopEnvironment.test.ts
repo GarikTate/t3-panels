@@ -68,8 +68,25 @@ describe("DesktopEnvironment", () => {
       );
       const production = yield* makeEnvironment();
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
+      assert.equal(development.stateDir, "/Users/alice/.t3-panels/dev");
+      assert.equal(production.stateDir, "/Users/alice/.t3-panels/userdata");
+      assert.equal(development.displayName, "T3 Panels (Dev)");
+      assert.equal(production.displayName, "T3 Panels (Beta)");
+      assert.equal(development.appUserModelId, "com.archy.t3panels.dev");
+      assert.equal(production.appUserModelId, "com.archy.t3panels");
+    }),
+  );
+
+  it.effect("honors an explicit disposable home in both desktop modes", () =>
+    Effect.gen(function* () {
+      const development = yield* makeEnvironment(
+        {},
+        { T3CODE_HOME: " /disposable/panels ", VITE_DEV_SERVER_URL: "http://localhost:5173" },
+      );
+      const production = yield* makeEnvironment({}, { T3CODE_HOME: "/disposable/panels" });
+      assert.equal(development.baseDir, "/disposable/panels");
+      assert.equal(development.stateDir, "/disposable/panels/userdata");
+      assert.equal(production.stateDir, "/disposable/panels/userdata");
     }),
   );
 });

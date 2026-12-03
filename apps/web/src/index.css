@@ -291,6 +291,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-sidebar-row-hover: var(--sidebar-row-hover);
   --color-sidebar-row-active: var(--sidebar-row-active);
   --color-sidebar-row-selected: var(--sidebar-row-selected);
+  --color-sidebar-panel-focused: var(--sidebar-panel-focused);
+  --color-sidebar-panel-focused-stripe: var(--sidebar-panel-focused-stripe);
+  --color-sidebar-panel-visible: var(--sidebar-panel-visible);
+  --color-sidebar-panel-visible-stripe: var(--sidebar-panel-visible-stripe);
   --color-sidebar-border: var(--contrast-sidebar-border);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -1411,6 +1415,10 @@ html[data-theme-id]:not([data-theme-id=""]) {
   --sidebar-row-hover: var(--app-theme-sidebar-row-hover);
   --sidebar-row-active: var(--app-theme-sidebar-row-active);
   --sidebar-row-selected: var(--app-theme-sidebar-row-selected);
+  --sidebar-panel-focused: var(--app-theme-sidebar-panel-focused);
+  --sidebar-panel-focused-stripe: var(--app-theme-sidebar-panel-focused-stripe);
+  --sidebar-panel-visible: var(--app-theme-sidebar-panel-visible);
+  --sidebar-panel-visible-stripe: var(--app-theme-sidebar-panel-visible-stripe);
   --sidebar-border: var(--app-theme-sidebar-border);
   --sidebar-stage-fade: var(--app-theme-sidebar);
   --code-background: var(--app-theme-code-background);
@@ -1603,6 +1611,10 @@ html[data-theme-id] [data-app-sidebar] {
   --sidebar-row-hover: var(--app-theme-sidebar-row-hover);
   --sidebar-row-active: var(--app-theme-sidebar-row-active);
   --sidebar-row-selected: var(--app-theme-sidebar-row-selected);
+  --sidebar-panel-focused: var(--app-theme-sidebar-panel-focused);
+  --sidebar-panel-focused-stripe: var(--app-theme-sidebar-panel-focused-stripe);
+  --sidebar-panel-visible: var(--app-theme-sidebar-panel-visible);
+  --sidebar-panel-visible-stripe: var(--app-theme-sidebar-panel-visible-stripe);
   --sidebar-border: var(--app-theme-sidebar-border);
   --sidebar-stage-fade: var(--app-theme-sidebar);
   border-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 10%, transparent);
@@ -1732,6 +1744,24 @@ html[data-theme-id="t3-chat"] [data-app-sidebar] {
     in srgb,
     color-mix(in srgb, var(--sidebar-border) var(--appearance-contrast-base), transparent),
     var(--sidebar-foreground) var(--appearance-contrast-border-boost)
+  );
+}
+
+/* Session-panel rows without a theme: the sidebar text at fixed strengths. Themes replace these
+   with their sidebarPanel* roles. */
+:root,
+[data-app-sidebar] {
+  --sidebar-panel-focused: color-mix(in oklab, var(--contrast-sidebar-foreground) 18%, transparent);
+  --sidebar-panel-focused-stripe: color-mix(
+    in oklab,
+    var(--contrast-sidebar-foreground) 85%,
+    transparent
+  );
+  --sidebar-panel-visible: color-mix(in oklab, var(--contrast-sidebar-foreground) 9%, transparent);
+  --sidebar-panel-visible-stripe: color-mix(
+    in oklab,
+    var(--contrast-sidebar-foreground) 35%,
+    transparent
   );
 }
 

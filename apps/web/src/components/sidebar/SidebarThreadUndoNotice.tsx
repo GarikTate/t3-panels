@@ -4,6 +4,7 @@ import { Undo2Icon } from "lucide-react";
 import { useState } from "react";
 
 import {
+  type ShownUndoAction,
   threadUndoLabel,
   undoLatestThreadAction,
   useThreadUndoNotice,
@@ -19,7 +20,11 @@ const SHORT_SUMMARY = {
   Unpinned: msg("{count, plural, =1 {Unpinned,} other {Unpinned {count},}}"),
   Archived: msg("{count, plural, =1 {Archived,} other {Archived {count},}}"),
   Discarded: msg("{count, plural, =1 {Discarded,} other {Discarded {count},}}"),
-};
+  Unstarred: msg("{count, plural, =1 {Unstarred,} other {Unstarred {count},}}"),
+  "Settled and unstarred": msg(
+    "{count, plural, =1 {Settled and unstarred,} other {Settled and unstarred {count},}}",
+  ),
+} satisfies Record<ShownUndoAction, string>;
 
 /** Fills the free space in the sidebar footer's utility row, so it never moves or covers the list. */
 export function SidebarThreadUndoNotice() {
@@ -27,7 +32,7 @@ export function SidebarThreadUndoNotice() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const m = useMessages();
   // Short enough to fit beside the utility icons; screen readers hear the full summary.
-  const summary = notice ? m(SHORT_SUMMARY[notice.action], { count: notice.count }) : null;
+  const summary = notice ? m(SHORT_SUMMARY[notice.shownAction], { count: notice.count }) : null;
 
   // Keeps the last text on screen while it fades out, then unmounts on transitionend.
   const [shownSummary, setShownSummary] = useState(summary);

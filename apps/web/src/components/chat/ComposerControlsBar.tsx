@@ -31,6 +31,7 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import { SessionCopyLink } from "../../sessionPanels/SessionCopyLink";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -58,6 +59,7 @@ export function ComposerControlsBar(props: {
   /** The strip under a new thread names the permissions, so the row does not repeat them. */
   permissionsShownInStrip: boolean;
   compatibleRuntimeMode: RuntimeMode;
+  copyLinkThreadRef: ChatComposerProps["copyLinkThreadRef"];
   defaultRuntimeMode: RuntimeMode | undefined;
   compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -248,7 +250,7 @@ export function ComposerControlsBar(props: {
       onOpenProviderSetup={onOpenProviderSetup}
     />
   );
-  return showProviderUnavailable ? (
+  const providerControls = showProviderUnavailable ? (
     <ComposerControl
       type="button"
       disabled={!providerSetupInstanceId}
@@ -310,6 +312,12 @@ export function ComposerControlsBar(props: {
           />
         </div>
       </>
+    </>
+  );
+  return (
+    <>
+      {providerControls}
+      <SessionCopyLink threadRef={props.copyLinkThreadRef} size={controlSize} />
     </>
   );
 }

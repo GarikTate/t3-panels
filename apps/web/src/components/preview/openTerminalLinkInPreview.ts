@@ -6,6 +6,7 @@ import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { isWebUrl, resolveBrowserLinkTargetPreference } from "~/browser/browserLinkTarget";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
+import { forwardPreviewToMainWindow, isPopOutWindow } from "~/popOut/popOutBridge";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { applyPreviewServerSnapshot } from "~/previewStateStore";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -48,6 +49,7 @@ export async function openTerminalLinkInPreview<E>(
     input.fallbackToBrowser();
     return;
   }
+  if (isPopOutWindow()) return forwardPreviewToMainWindow(input.threadRef, input.url);
 
   const errorContext = {
     environmentId: input.threadRef.environmentId,

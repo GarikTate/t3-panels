@@ -92,6 +92,9 @@ const testState = vi.hoisted(() => {
     openEmptyDraft(draftId: string) {
       openDraftRoute = { kind: "draft", draftId };
     },
+    storeDraft(draft: NonNullable<typeof storedDraft>) {
+      storedDraft = draft;
+    },
     get targetSettings() {
       return targetSettings;
     },
@@ -226,7 +229,7 @@ vi.mock("../lib/t3ProjectFileDefaults", () => ({
   peekT3ProjectFile: () => undefined,
 }));
 vi.mock("../lib/utils", () => ({
-  newDraftId: () => "draft-delayed",
+  newDraftId: vi.fn(() => "draft-delayed"),
   newThreadId: () => "thread-delayed",
 }));
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
@@ -268,6 +271,7 @@ vi.mock("../uiStateStore", () => ({
 }));
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
 
+import { newDraftId } from "../lib/utils";
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
 import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
 
@@ -399,6 +403,77 @@ describe("useNewThreadHandler", () => {
       "draft-open",
       "Read the playbook. ",
     );
+  });
+
+  it("freshDraft skips an empty stored draft for the project", async () => {
+    testState.reset({
+      draftId: "draft-existing",
+      environmentId: "environment-ssh",
+      promotedTo: null,
+      threadId: "thread-existing",
+    });
+    const pendingOpen = useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { prompt: "From the taskboard", freshDraft: true },
+    );
+
+    testState.completeProjectFileRead(null);
+    const opened = await pendingOpen;
+
+    expect(opened?.draftId).toBe("draft-delayed");
+    expect(testState.draftStore.setPrompt).toHaveBeenCalledExactlyOnceWith(
+      "draft-delayed",
+      "From the taskboard",
+    );
+  });
+
+  it("freshDraft skips the empty draft the current route shows", async () => {
+    testState.reset(null);
+    testState.openEmptyDraft("draft-open");
+    const pendingOpen = useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { prompt: "From the taskboard", freshDraft: true },
+    );
+
+    testState.completeProjectFileRead(null);
+    const opened = await pendingOpen;
+
+    expect(opened?.draftId).toBe("draft-delayed");
+    expect(testState.draftStore.setPrompt).toHaveBeenCalledExactlyOnceWith(
+      "draft-delayed",
+      "From the taskboard",
+    );
+  });
+
+  it("two concurrent freshDraft calls give two draft ids", async () => {
+    testState.reset(null);
+    vi.mocked(newDraftId)
+      .mockReturnValueOnce("draft-first" as never)
+      .mockReturnValueOnce("draft-second" as never);
+    // Like the store, the first registration becomes the project's draft for every later read.
+    testState.draftStore.setLogicalProjectDraftThreadId.mockImplementationOnce(
+      (_key: string, _ref: unknown, draftId: string, options: { threadId: string }) =>
+        testState.storeDraft({
+          draftId,
+          environmentId: "environment-ssh",
+          promotedTo: null,
+          threadId: options.threadId,
+        }),
+    );
+    // Router navigation commits later than the call, so neither call sees the other's route yet.
+    testState.router.navigate
+      .mockImplementationOnce(async () => undefined)
+      .mockImplementationOnce(async () => undefined);
+    const open = useNewThreadHandler();
+    const projectRef = { environmentId: "environment-ssh", projectId: "project-remote" } as never;
+    const first = open(projectRef, { prompt: "First", freshDraft: true });
+    const second = open(projectRef, { prompt: "Second", freshDraft: true });
+
+    testState.completeProjectFileRead(null);
+    const opened = await Promise.all([first, second]);
+
+    expect(opened[0]?.draftId).toBe("draft-first");
+    expect(opened[1]?.draftId).not.toBe("draft-first");
   });
 
   it("opens the draft without waiting on a project file from an offline machine", async () => {

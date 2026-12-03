@@ -3,7 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 
 import { act, render } from "../../../test/render";
-import { THREAD_CONTEXT_DROP_EVENT, useThreadContextDrop } from "./threadContextDrag";
+import {
+  dropThreadContext,
+  endThreadContextDrag,
+  moveThreadContextDrag,
+  THREAD_CONTEXT_DROP_EVENT,
+  useThreadContextDrop,
+} from "./threadContextDrag";
 
 const ENVIRONMENT_ID = "environment-local" as EnvironmentId;
 
@@ -38,6 +44,54 @@ const StableKeyDropTarget = memo(function StableKeyDropTarget({
 });
 
 describe("useThreadContextDrop", () => {
+  it("targets the whole panel instead of its nested composer and retains composer drops outside panels", async () => {
+    await using screen = await render(
+      <>
+        <section data-session-panel-drop="panel-a">
+          <div data-thread-context-drop="true" style={{ width: 200, height: 50 }}>
+            Composer
+          </div>
+        </section>
+        <div data-thread-context-drop="true" style={{ width: 200, height: 50 }}>
+          Stock composer
+        </div>
+      </>,
+    );
+    const panel = screen.container.querySelector<HTMLElement>("[data-session-panel-drop]")!;
+    const composer = panel.firstElementChild!;
+    const stock = screen.container.querySelectorAll<HTMLElement>("[data-thread-context-drop]")[1]!;
+    const received: Array<EventTarget | null> = [];
+    const onDrop = (event: Event) => received.push(event.target);
+    const panelDrops: unknown[] = [];
+    panel.addEventListener("t3-session-panel-drop", (event) => {
+      onDrop(event);
+      panelDrops.push((event as CustomEvent).detail);
+    });
+    composer.addEventListener(THREAD_CONTEXT_DROP_EVENT, onDrop);
+    stock.addEventListener(THREAD_CONTEXT_DROP_EVENT, onDrop);
+    using _drag = { [Symbol.dispose]: endThreadContextDrag };
+    const pointIn = (element: Element) => {
+      const bounds = element.getBoundingClientRect();
+      return { x: bounds.left + 10, y: bounds.top + 10 };
+    };
+    const refs = [{ environmentId: ENVIRONMENT_ID, threadId: "dropped" as ThreadId }];
+
+    await act(() => moveThreadContextDrag(pointIn(composer), { title: "Dropped", count: 1 }));
+    expect(panel.hasAttribute("data-thread-context-over")).toBe(false);
+    expect(composer.hasAttribute("data-thread-context-over")).toBe(false);
+    expect(dropThreadContext(pointIn(composer), refs)).toBe(true);
+    expect(received).toEqual([panel]);
+    expect(panelDrops).toEqual([
+      { threadRef: refs[0], target: { groupId: "panel-a", side: "left" } },
+    ]);
+
+    await act(() => moveThreadContextDrag(pointIn(stock), { title: "Dropped", count: 1 }));
+    expect(panel.hasAttribute("data-thread-context-over")).toBe(false);
+    expect(stock.getAttribute("data-thread-context-over")).toBe("true");
+    expect(dropThreadContext(pointIn(stock), refs)).toBe(true);
+    expect(received).toEqual([panel, stock]);
+  });
+
   it("drops into the last rendered thread's draft when the memoized target is reused", async () => {
     const drafts = new Map<string, Array<ThreadId>>([
       ["thread-a", []],

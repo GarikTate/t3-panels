@@ -106,6 +106,16 @@ export default defineConfig({
       ...(shouldLaunchElectronAfterPack ? { onSuccess: devElectronCommand } : {}),
     },
     {
+      // Node-only post-exit helper and synchronous pre-main gate stay outside main.cjs.
+      format: "cjs",
+      outDir: "dist-electron",
+      dts: false,
+      sourcemap: true,
+      outExtensions: () => ({ js: ".cjs" }),
+      entry: ["scripts/state-backup-runtime.mjs", "scripts/state-backup-helper.mjs"],
+      clean: false,
+    },
+    {
       format: "cjs",
       outDir: "dist-electron",
       dts: false,
@@ -127,7 +137,7 @@ export default defineConfig({
       },
     },
     {
-      // boot.cjs requires the other two at runtime, so all three stay separate files.
+      // Boot loads the cache, backup gate and main bundle as separate runtime files.
       format: "cjs",
       outDir: "dist-electron",
       dts: false,
@@ -136,7 +146,11 @@ export default defineConfig({
       entry: ["src/boot.ts", "src/compileCache.ts", "src/serverCompileCache.ts"],
       clean: false,
       deps: {
-        neverBundle: (id) => id === "./main.cjs" || id === "./compileCache.cjs",
+        neverBundle: (id) =>
+          id === "./main.cjs" ||
+          id === "./compileCache.cjs" ||
+          id === "./state-backup-runtime.cjs" ||
+          id === "electron",
       },
     },
     {

@@ -11,6 +11,7 @@ import {
   parseThemeFile,
   readableThemeColorOn,
   renameTheme,
+  sidebarPanelColors,
   themeColorToHex,
   themeIdFromName,
   THEME_FILE_VERSION,
@@ -380,6 +381,10 @@ export function parseVsCodeThemeFile(value: unknown): ThemeDefinition {
     "button.foreground",
   );
   overrides.accentForeground = readableOn(accentHex, derived.accentForeground, "button.foreground");
+  Object.assign(
+    overrides,
+    sidebarPanelColors(overrides.sidebarForeground ?? derived.sidebarForeground),
+  );
 
   const name = resolveName(value);
   const generatedId = themeIdFromName(name);

@@ -6,6 +6,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import {
   formatHostedThreadLink,
   formatThreadLink,
+  forkThreadLink,
   guessThreadLinkRef,
   hostedThreadLink,
   parseThreadLinkHref,
@@ -21,6 +22,63 @@ const ref = (environmentId: string, threadId = "chat-1") => ({
 });
 const v1 = (threadId: string) => ({ environmentId: null, threadId: ThreadId.make(threadId) });
 const local = EnvironmentId.make("local");
+
+describe("fork thread transport", () => {
+  it("copies a bare fork URL with the existing scoped thread identity verbatim", () => {
+    const target = ref("env-1", "thread:delegated/mcp%3A1");
+    const href = forkThreadLink(target);
+    expect(href).toBe("archy-t3://v2/env-1/thread:delegated/mcp%3A1");
+    expect(parseThreadLinkHref(href)).toEqual(target);
+    expect(formatThreadLink(target)).toBe("<t3-thread://v2/env-1/thread:delegated/mcp%3A1>");
+  });
+
+  it("requires an explicit environment and a supported version", () => {
+    for (const href of [
+      "archy-t3://v1/thread-1",
+      "archy-t3://v3/env-1/thread-1",
+      "archy-t3://v2//thread-1",
+      "archy-t3://v2/env-1/",
+      "archy-t3://open?command=send",
+    ]) {
+      expect(parseThreadLinkHref(href)).toBeNull();
+    }
+  });
+
+  it("recognizes pasted bare, labelled and autolink fork references as thread chips", () => {
+    const target = ref("env-1", "thread:one%3Atwo");
+    const href = "archy-t3://v2/env-1/thread:one%3Atwo";
+    for (const markdown of [href, `<${href}>`, `[saved](${href})`, `[saved](<${href}>)`]) {
+      expect(threadLinkRefs(markdown, local)).toEqual([target, ref("env-1", "thread:one:two")]);
+      expect(relabelThreadLinks(markdown, local, () => "Current title")).toBe(
+        "[Current title](t3-thread://v2/env-1/thread:one%3Atwo)",
+      );
+    }
+  });
+
+  it("leaves fork URLs inside code untouched and deduplicates repeated references", () => {
+    const href = "archy-t3://v2/env-1/thread-1";
+    const markdown = `\`${href}\`\n\n\`\`\`text\n${href}\n\`\`\`\n\n${href} <${href}>`;
+    expect(threadLinkRefs(markdown, local)).toEqual([ref("env-1", "thread-1")]);
+    expect(threadLinkRefs(`\`${href}\``, local)).toEqual([]);
+    expect(relabelThreadLinks(`\`${href}\``, local, () => "Current title")).toBe(`\`${href}\``);
+  });
+
+  it("separates bare fork references from sentence punctuation and surrounding parentheses", () => {
+    for (const markdown of [
+      "See archy-t3://v2/env-1/thread-1.",
+      "(archy-t3://v2/env-1/thread-1)",
+      "Saved: archy-t3://v2/env-1/thread-1, next.",
+    ]) {
+      expect(threadLinkRefs(markdown, local)).toEqual([ref("env-1", "thread-1")]);
+    }
+    for (const id of ["thread-1.", "thread(1)"]) {
+      expect(threadLinkRefs(`<archy-t3://v2/env-1/${id}>`, local)).toEqual([ref("env-1", id)]);
+      expect(threadLinkRefs(`[saved](<archy-t3://v2/env-1/${id}>)`, local)).toEqual([
+        ref("env-1", id),
+      ]);
+    }
+  });
+});
 const titlesIn =
   (titles: Record<string, Record<string, string>>) =>
   ({ environmentId, threadId }: ScopedThreadRef) =>

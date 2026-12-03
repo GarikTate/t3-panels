@@ -5,6 +5,7 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "open-in-new-window"
   | "find"
   | "new-thread-on-branch"
   | "filter-by-project"
@@ -127,11 +128,18 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** A sub-agent's pin stars it under its master in the sidebar. */
+  readonly isSubagent?: boolean;
+  /** A chat this desktop can show in its own window (pop-out windows). */
+  readonly canOpenInNewWindow?: boolean;
+  /** False in a pop-out, which stays on its chat, so items that navigate away are left out. */
+  readonly navigationAllowed?: boolean;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
+    "open-in-new-window",
     "find",
     "new-thread-on-branch",
     "project-settings",
@@ -159,11 +167,15 @@ export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const navigationAllowed = state.navigationAllowed ?? true;
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.canOpenInNewWindow
+      ? [{ id: "open-in-new-window" as const, label: resolve(msg("Open in new window")) }]
+      : []),
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
-    ...(state.branch
+    ...(state.branch && navigationAllowed
       ? [
           {
             id: "new-thread-on-branch" as const,
@@ -175,8 +187,20 @@ export function buildThreadActionMenuItems(
     ...(state.supports.pinning
       ? [
           state.isPinned
-            ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
-            : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+            ? {
+                id: "unpin" as const,
+                label: state.isSubagent
+                  ? resolve(msg("Unstar from sidebar"))
+                  : resolve(msg("Unpin thread")),
+                icon: "pin-off",
+              }
+            : {
+                id: "pin" as const,
+                label: state.isSubagent
+                  ? resolve(msg("Star in sidebar"))
+                  : resolve(msg("Pin thread")),
+                icon: "pin",
+              },
         ]
       : []),
     ...(state.supports.settlement
@@ -239,7 +263,7 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
-    ...(state.projectFilter
+    ...(state.projectFilter && navigationAllowed
       ? [
           {
             id: "filter-by-project" as const,
@@ -309,7 +333,15 @@ export function buildThreadActionMenuItems(
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
       ],
     },
-    { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
+    ...(navigationAllowed
+      ? [
+          {
+            id: "project-settings" as const,
+            label: resolve(msg("Project settings")),
+            icon: "settings",
+          },
+        ]
+      : []),
     {
       id: "archive",
       label: resolve(msg("Archive thread")),

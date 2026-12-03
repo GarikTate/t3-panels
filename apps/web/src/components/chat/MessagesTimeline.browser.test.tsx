@@ -257,6 +257,58 @@ const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
 describe("MessagesTimeline work rows", () => {
+  it("coalesces content size notifications before reading layout again for the current rows", async () => {
+    setup();
+    const props = baseProps();
+    let currentList: LegendListRef | null = null;
+    let notifyContentSize: (() => void) | undefined;
+    let stateReads = 0;
+    // Intercept the real list before the timeline subscribes, keeping its state and listener live.
+    props.listRef = {
+      get current() {
+        return currentList;
+      },
+      set current(list) {
+        currentList = list;
+        if (!list) return;
+        const getState = list.getState;
+        list.getState = (): ReturnType<LegendListRef["getState"]> => {
+          stateReads++;
+          const state = getState();
+          return {
+            ...state,
+            listen: new Proxy(state.listen, {
+              apply(listen, thisArg, [name, listener]: Parameters<typeof state.listen>) {
+                if (name === "totalSize") notifyContentSize = () => listener(0);
+                return Reflect.apply(listen, thisArg, [name, listener]);
+              },
+            }),
+          };
+        };
+      },
+    };
+    await using screen = await renderTimeline([message("First rows")], props);
+    const expectCoalescedReads = () => {
+      expect(notifyContentSize).toBeDefined();
+      notifyContentSize!();
+      const readsAfterFirstNotification = stateReads;
+      // One JS stack keeps the queued frame pending across the whole batch.
+      for (let index = 0; index < 20; index++) notifyContentSize!();
+      expect(stateReads - readsAfterFirstNotification).toBe(0);
+    };
+    expectCoalescedReads();
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={[message("Updated rows"), message("Another row", {}, "another")]}
+      />,
+    );
+    expect(screen.text()).toContain("Updated rows");
+    // The subscription survives row updates, so it must compare against the latest commit.
+    expectCoalescedReads();
+  });
+
   it("keeps a tall HTML preview in place when its last accordion opens at the bottom", async () => {
     const props = baseProps();
     const html = injectHtmlRenderBootstrap(`<div style="height:1400px">Earlier preview content</div>
@@ -1502,6 +1554,10 @@ describe("MessagesTimeline citations", () => {
     await expect
       .element(page.getByRole("button", { name: "Cite selection in composer" }))
       .toBeVisible();
+    // T3 Panels: the bubble also shows the highlighted text's word count.
+    expect(
+      page.getByRole("button", { name: "Cite selection in composer" }).element().textContent,
+    ).toBe("7 wordsCite");
   });
 
   it("lands a citation present at mount under StrictMode", async () => {

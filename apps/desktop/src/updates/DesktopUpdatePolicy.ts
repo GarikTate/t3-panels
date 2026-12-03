@@ -83,7 +83,18 @@ const make = Effect.gen(function* () {
   );
 });
 
-export const layer = Layer.effect(DesktopUpdatePolicy, make);
+// The fork has no owned update feed yet. Never consume the official binary update channel.
+export const layer = Layer.effect(
+  DesktopUpdatePolicy,
+  make.pipe(
+    Effect.as<UpdatePolicy>({
+      mode: "off",
+      feedUrl: undefined,
+      allowNightly: false,
+      message: "Automatic updates are disabled for the T3 Panels pilot.",
+    }),
+  ),
+);
 
 export const layerTest = (policy: UpdatePolicy = unmanagedUpdatePolicy) =>
   Layer.succeed(DesktopUpdatePolicy, policy);

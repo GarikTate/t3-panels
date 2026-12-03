@@ -65,7 +65,9 @@ import {
   useEffectEvent,
   useRef,
   useState,
+  use,
 } from "react";
+import { BackgroundThreadContext } from "./chat/backgroundThread";
 
 import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
@@ -430,12 +432,14 @@ function RightPanelEmptyState(props: {
   ] as const;
 
   type SurfaceAction = (typeof actions)[number];
+  const backgroundThread = use(BackgroundThreadContext);
 
   const availableActions = actions.filter((action) => action.available);
   const highlightIndex =
     availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
 
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (backgroundThread) return;
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
     if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
@@ -1112,6 +1116,7 @@ function RightPanelTab(
 }
 
 export function RightPanelTabs(props: RightPanelTabsProps) {
+  const backgroundThread = use(BackgroundThreadContext);
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
@@ -1234,6 +1239,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const addSurfaceMenuBlocked = () =>
     !addSurfaceMenuOpen && document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
   const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (backgroundThread) return;
     if (event.defaultPrevented || event.isComposing) return;
     if (
       resolveShortcutCommand(event, props.keybindings, {
@@ -1671,7 +1677,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         {ownsDesktopTitleBar ? (
           <span
             aria-hidden
-            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag] in-[[data-session-panel-key]]:absolute in-[[data-session-panel-key]]:top-0 in-[[data-session-panel-key]]:right-3"
           />
         ) : null}
       </div>

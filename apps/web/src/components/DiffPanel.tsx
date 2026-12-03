@@ -224,6 +224,7 @@ function DiffFileHeaderSuffix({
 }
 
 interface DiffPanelProps {
+  threadRef?: ScopedThreadRef;
   mode?: DiffPanelMode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
@@ -235,6 +236,7 @@ export default function DiffPanel({
   composerDraftTarget,
   workspaceMutationId,
   visible,
+  threadRef,
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -261,7 +263,8 @@ export default function DiffPanel({
   // The open commit menu keeps the list it opened with, so rows do not move under the pointer.
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
 
-  const routeThreadRef = useThreadRouteRef();
+  const currentRouteThreadRef = useThreadRouteRef();
+  const routeThreadRef = threadRef ?? currentRouteThreadRef;
   const activeThreadId = routeThreadRef?.threadId ?? null;
   const activeThread = useQuietThreadShell(routeThreadRef);
   const fileAccess = useFilesystemReadAccess(activeThread?.environmentId ?? null, messages);

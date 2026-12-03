@@ -209,6 +209,30 @@ const THEME_EDITOR_ROLE_GROUPS: ReadonlyArray<{
         roles: ["sidebarRowHover", "sidebarRowActive", "sidebarRowSelected"],
       },
       {
+        id: "sidebar-panel-focused",
+        label: msg("Focused panel row"),
+        role: "sidebarPanelFocused",
+        roles: ["sidebarPanelFocused"],
+      },
+      {
+        id: "sidebar-panel-focused-stripe",
+        label: msg("Focused panel stripe"),
+        role: "sidebarPanelFocusedStripe",
+        roles: ["sidebarPanelFocusedStripe"],
+      },
+      {
+        id: "sidebar-panel-visible",
+        label: msg("Visible panel row"),
+        role: "sidebarPanelVisible",
+        roles: ["sidebarPanelVisible"],
+      },
+      {
+        id: "sidebar-panel-visible-stripe",
+        label: msg("Visible panel stripe"),
+        role: "sidebarPanelVisibleStripe",
+        roles: ["sidebarPanelVisibleStripe"],
+      },
+      {
         id: "terminal-background",
         label: msg("Terminal background"),
         role: "terminalBackground",

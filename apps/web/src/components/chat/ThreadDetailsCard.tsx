@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import {
   useLayoutEffect,
+  use,
   useState,
   type MouseEventHandler,
   type ReactNode,
@@ -19,6 +20,7 @@ import {
 } from "./threadDetailsCardLayout";
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import { PanelOverlayContext } from "./PanelOverlayContext";
 
 export function ThreadDetailsCard({
   threadRef,
@@ -38,6 +40,8 @@ export function ThreadDetailsCard({
 }) {
   const gt = useGT();
   const detailsArea = workspaceAreaProps("details", 3, gt("Thread details"));
+  const panel = use(PanelOverlayContext);
+  const visible = panel === null || (panel.visible && panel.container !== null);
   const canvas = useChatCanvas();
   const preferredPlacement = canvas?.preferredDetailsCard ?? null;
   const placement = canvas?.detailsCardPlacement ?? null;
@@ -133,8 +137,9 @@ export function ThreadDetailsCard({
   return (
     <Popover
       handle={handle}
-      open={mode === "popover" && popoverOpen}
+      open={visible && mode === "popover" && popoverOpen}
       onOpenChange={(open, details) => {
+        if (!visible) return;
         const target =
           details.reason === "focus-out"
             ? (details.event as FocusEvent).relatedTarget
@@ -173,6 +178,8 @@ export function ThreadDetailsCard({
           mounted, because its exit animation never finishes. Staying in the tree
           lets it close cleanly when the card switches inline. */}
       <PopoverPopup
+        container={panel?.container}
+        collisionBoundary={panel?.container ?? undefined}
         {...(mode === "popover" ? detailsArea : {})}
         role="dialog"
         data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
@@ -180,6 +187,7 @@ export function ThreadDetailsCard({
           requestWorkspaceFocus({ area: "details" });
           return false;
         }}
+        finalFocus={visible}
         anchor={anchor}
         align="end"
         // Account for the find panel's 8px card padding.

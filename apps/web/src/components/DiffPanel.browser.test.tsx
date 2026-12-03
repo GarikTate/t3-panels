@@ -114,6 +114,31 @@ import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelSto
 const cwd = "/project-worktree";
 const errorMessage = "Could not find a common commit between 'origin/orphan' and HEAD.";
 
+it("keeps an explicit renderer's diff selection when the route names another thread", async () => {
+  using context = setup("origin/orphan");
+  state.threadRef = { ...context.threadRef, threadId: ThreadId.make("other-route-thread") };
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel
+        threadRef={context.threadRef}
+        composerDraftTarget={context.threadRef}
+        workspaceMutationId={null}
+        visible
+      />
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByText(errorMessage, { exact: true })).toBeVisible();
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison target/ }));
+  await userEvent.click(page.getByRole("option", { name: "Automatic", exact: true }));
+  await expect.element(screen.getByText("No net changes in this selection.")).toBeVisible();
+  expect(
+    useDiffPanelStore.getState().branchBaseRefByThreadKey[scopedThreadKey(context.threadRef)],
+  ).toBe(null);
+  expect(
+    useDiffPanelStore.getState().byThreadKey[scopedThreadKey(state.threadRef)],
+  ).toBeUndefined();
+});
+
 function preview(): ReviewDiffPreviewResult {
   return {
     cwd,

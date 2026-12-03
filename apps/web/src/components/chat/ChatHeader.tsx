@@ -12,7 +12,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, CircleCheckIcon, Undo2Icon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -23,6 +23,7 @@ import {
 } from "react";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
@@ -59,9 +60,11 @@ interface ChatHeaderProps {
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  /** Settle or un-settle this thread, exactly like the sidebar row's action. */
+  settle?: { readonly settled: boolean; readonly onToggle: () => void } | undefined;
 }
 
-function resolveRenameCommit(input: {
+export function resolveRenameCommit(input: {
   readonly title: string;
   readonly originalTitle: string;
 }): { action: "commit"; title: string } | { action: "reject-empty" } | { action: "noop" } {
@@ -84,6 +87,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  settle,
 }: ChatHeaderProps) {
   const gt = useGT();
   const activeProjectName = activeProject?.isScratch ? gt("No project") : activeProject?.title;
@@ -405,6 +409,24 @@ export const ChatHeader = memo(function ChatHeader({
               <T>
                 From <Var>{activeThreadLinkOrigin}</Var>
               </T>
+            </SharedTooltipTrigger>
+          ) : null}
+          {renamingTitle === null && isServerThread && settle ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label={settle.settled ? gt("Un-settle thread") : gt("Settle thread")}
+                  disabled={!canOperateThread}
+                  onClick={settle.onToggle}
+                />
+              }
+              label={settle.settled ? gt("Un-settle thread") : gt("Settle thread")}
+              side="top"
+            >
+              {settle.settled ? <Undo2Icon aria-hidden /> : <CircleCheckIcon aria-hidden />}
             </SharedTooltipTrigger>
           ) : null}
         </WorkspaceBreadcrumbItem>

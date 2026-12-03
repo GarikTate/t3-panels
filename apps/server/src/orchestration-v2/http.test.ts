@@ -37,6 +37,8 @@ import * as ServerSettings from "../serverSettings.ts";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { ProjectEnrichmentService } from "../project/ProjectEnrichmentService.ts";
+import * as ScheduledRunOwnership from "../scheduledTasks/ScheduledRunOwnership.ts";
+import { EMPTY_SCHEDULED_RUN_OWNERSHIP } from "../scheduledTasks/scheduledRunOwnershipSql.ts";
 import * as OrchestrationHttp from "./http.ts";
 import { OrchestratorProjectionError } from "./Orchestrator.ts";
 import { EventSinkV2 } from "./EventSink.ts";
@@ -186,6 +188,12 @@ const serveOrchestrationHttp = (
         ),
       ),
       Layer.provide(Layer.mock(ProjectEnrichmentService)({})),
+      Layer.provide(
+        Layer.mock(ScheduledRunOwnership.ScheduledRunOwnership)({
+          enabled: Effect.succeed(false),
+          snapshotState: Effect.succeed(EMPTY_SCHEDULED_RUN_OWNERSHIP),
+        }),
+      ),
       Layer.provide(HttpPlatform.layer),
       Layer.provide(Etag.layerWeak),
       Layer.provide(NodeServices.layer),

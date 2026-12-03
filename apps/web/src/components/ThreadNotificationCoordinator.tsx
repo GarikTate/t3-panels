@@ -33,6 +33,10 @@ import {
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
+import {
+  cancelScheduledHolds,
+  gateScheduledNotification,
+} from "../scheduledSection/scheduledNotificationGate";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
@@ -320,7 +324,11 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (state) present(environmentId, state, kind);
+        if (state)
+          gateScheduledNotification(environmentId, state, () => {
+            const latest = entry.previous.get(threadId);
+            if (latest) present(environmentId, latest, kind);
+          });
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
@@ -356,6 +364,7 @@ export function startThreadNotifications(
       unsubscribeRequests();
       unsubscribeDelegated();
       entry.gate.clear();
+      cancelScheduledHolds(environmentId);
     };
     return entry;
   };

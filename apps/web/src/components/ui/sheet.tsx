@@ -64,11 +64,13 @@ function SheetPopup({
   side = "right",
   variant = "default",
   style,
+  container,
   ...props
 }: SheetPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   keepMounted?: boolean;
   transitionDurationMs?: number;
+  container?: SheetPrimitive.Portal.Props["container"];
   side?: "right" | "left" | "top" | "bottom";
   variant?: "default" | "inset";
 }) {
@@ -80,16 +82,20 @@ function SheetPopup({
   const instant = transitionDurationMs === 0;
 
   return (
-    <SheetPortal keepMounted={keepMounted}>
+    <SheetPortal keepMounted={keepMounted} container={container}>
       <SheetBackdrop
         className={
           instant
             ? "transition-none! data-ending-style:opacity-100! data-starting-style:opacity-100!"
             : undefined
         }
-        style={transitionStyle}
+        style={{ ...transitionStyle, ...(container ? { position: "absolute" } : {}) }}
       />
-      <SheetViewport side={side} variant={variant}>
+      <SheetViewport
+        side={side}
+        variant={variant}
+        style={container ? { position: "absolute" } : undefined}
+      >
         <SheetPrimitive.Popup
           className={cn(
             "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 transition-[opacity,translate] duration-200 ease-in-out will-change-transform before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:opacity-0 data-starting-style:opacity-0 max-sm:before:hidden dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",

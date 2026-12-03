@@ -67,6 +67,8 @@ const THEME_UTILITY_ROLES: Readonly<Partial<Record<string, ThemeColorRole>>> = {
   "sidebar-row-hover": "sidebarRowHover",
   "sidebar-row-active": "sidebarRowActive",
   "sidebar-row-selected": "sidebarRowSelected",
+  "sidebar-panel-focused": "sidebarPanelFocused",
+  "sidebar-panel-visible": "sidebarPanelVisible",
   "sidebar-border": "sidebarBorder",
   border: "border",
   input: "input",

@@ -1,9 +1,65 @@
+import "../index.css";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
+import { SheetTitle } from "./ui/sheet";
+
+function ContainedSheet() {
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <div
+        ref={setContainer}
+        data-testid="owner"
+        style={{ position: "relative", width: 700, height: 500 }}
+      >
+        {container && (
+          <RightPanelSheet
+            container={container}
+            animationDurationMs={0}
+            open={open}
+            onClose={() => setOpen(false)}
+          >
+            <SheetTitle>Panel surface</SheetTitle>
+            <input aria-label="Inside surface" />
+          </RightPanelSheet>
+        )}
+      </div>
+      <input aria-label="Other panel composer" />
+    </>
+  );
+}
+
+it("dismisses a contained sheet by clicking its own backdrop", async () => {
+  await using screen = await render(<ContainedSheet />);
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  const sheet = page.getByRole("dialog").element();
+  const viewport = screen.container.querySelector<HTMLElement>('[data-slot="sheet-viewport"]')!;
+  await userEvent.click(viewport, { position: { x: 10, y: 250 } });
+  await expect.element(sheet).not.toBeVisible();
+});
+
+it("keeps a contained sheet open when another panel receives a click or Escape", async () => {
+  await using screen = await render(<ContainedSheet />);
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await screen.getByRole("textbox", { name: "Other panel composer" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+});
+
+it("dismisses a contained sheet with Escape inside its own surface", async () => {
+  await using screen = await render(<ContainedSheet />);
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  const sheet = page.getByRole("dialog").element();
+  await screen.getByRole("textbox", { name: "Inside surface" }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(sheet).not.toBeVisible();
+});
 
 it("names the open right-panel dialog", async () => {
   await using _screen = await render(

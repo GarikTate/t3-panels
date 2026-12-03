@@ -1,13 +1,19 @@
-import type {
+import {
+  DESKTOP_APP_ACTIVATION_REQUEST_TIMEOUT_MS,
   DesktopAppActivationFailure,
-  DesktopAppActivationRequest,
-  DesktopAppActivationResponse,
-  EnvironmentId,
-  ExecutionEnvironmentPlatformOs,
-  ProjectId,
-  ScopedProjectRef,
-  ThreadId,
+  type DesktopAppActivationRequest,
+  type DesktopAppActivationResponse,
+  type EnvironmentId,
+  type ExecutionEnvironmentPlatformOs,
+  parseNewChatLink,
+  type ProjectId,
+  type ScopedProjectRef,
+  type ScopedThreadRef,
+  type ThreadId,
 } from "@t3tools/contracts";
+import { FORK_THREAD_LINK_PROTOCOL, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+import * as Schema from "effect/Schema";
+import { openNewChat } from "./newChatLink/openNewChat";
 
 export interface DesktopAppActivationProject {
   readonly id: ProjectId;
@@ -33,8 +39,24 @@ export interface DesktopAppActivationDependencies {
   readonly waitForProject: (projectRef: ScopedProjectRef) => Promise<void>;
   readonly openThread: (
     projectRef: ScopedProjectRef,
+    options?: { readonly prompt?: string; readonly freshDraft?: true },
   ) => Promise<{ readonly threadId: ThreadId } | null>;
+  readonly resolveThread: (
+    ref: ScopedThreadRef,
+    signal: AbortSignal,
+  ) => Promise<{ readonly projectId: ProjectId } | null>;
+  readonly openSessionInPanels: (ref: ScopedThreadRef) => boolean;
+  readonly navigateToThread: (ref: ScopedThreadRef) => Promise<void>;
+  readonly isRequestPending: (requestId: string) => Promise<boolean>;
 }
+
+class NativeActivationStopped extends Schema.TaggedError<NativeActivationStopped>()(
+  "NativeActivationStopped",
+  {
+    response: DesktopAppActivationFailure,
+  },
+) {}
+const isNativeActivationStopped = Schema.is(NativeActivationStopped);
 
 function failure(
   requestId: string,
@@ -45,7 +67,7 @@ function failure(
 }
 
 function desktopPlatformToEnvironmentOs(
-  platform: DesktopAppActivationRequest["platform"],
+  platform: Extract<DesktopAppActivationRequest, { type: "open-workspace" }>["platform"],
 ): ExecutionEnvironmentPlatformOs {
   return platform === "win32" ? "windows" : platform;
 }
@@ -57,6 +79,7 @@ function errorMessage(error: unknown, fallback: string): string {
 export async function handleDesktopAppActivationRequest(
   request: DesktopAppActivationRequest,
   dependencies: DesktopAppActivationDependencies,
+  signal?: AbortSignal,
 ): Promise<DesktopAppActivationResponse> {
   const target = dependencies.getTarget();
   if (target === null) {
@@ -65,6 +88,115 @@ export async function handleDesktopAppActivationRequest(
       "environment-unavailable",
       "The desktop app's primary local environment is not connected.",
     );
+  }
+
+  if (request.type === "open-thread") {
+    const newChat = parseNewChatLink(request.href);
+    if (newChat.kind !== "not-new-chat") return openNewChat(request, newChat, dependencies);
+    const link = request.href.startsWith(`${FORK_THREAD_LINK_PROTOCOL}://v2/`)
+      ? parseThreadLinkHref(request.href)
+      : null;
+    // Opaque ids may contain colons, slashes and literal percent escapes. Classify paths only;
+    // keep the shared parser's exact id for the durable lookup.
+    const unsafeSegment = (value: string) => {
+      let path = value;
+      try {
+        path = decodeURIComponent(value);
+      } catch {
+        // A literal percent is legal in a shared opaque id; it is not URL decoding input.
+      }
+      return (
+        /[?#\\\u0000-\u001f]/.test(value) ||
+        /^(?:[a-z]:[\\/]|[\\/]|file:|~[\\/])/i.test(path) ||
+        /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(path)
+      );
+    };
+    if (
+      link === null ||
+      link.environmentId === null ||
+      unsafeSegment(link.environmentId) ||
+      unsafeSegment(link.threadId)
+    ) {
+      return failure(
+        request.requestId,
+        "invalid-request",
+        "The T3 Panels session link is invalid.",
+      );
+    }
+    if (link.environmentId !== target.environmentId) {
+      return failure(
+        request.requestId,
+        "environment-unavailable",
+        "This session link belongs to another environment.",
+      );
+    }
+    const ref = { environmentId: link.environmentId, threadId: link.threadId };
+    const expiresAt =
+      request.expiresAtEpochMs ?? Date.now() + DESKTOP_APP_ACTIVATION_REQUEST_TIMEOUT_MS;
+    const expired = () =>
+      failure(
+        request.requestId,
+        "request-timeout",
+        "The session request expired before it could open.",
+      );
+    const canceled = () =>
+      failure(
+        request.requestId,
+        "renderer-unavailable",
+        "The session request is no longer active.",
+      );
+    if (signal?.aborted) return canceled();
+    if (Date.now() >= expiresAt) return expired();
+    const queryController = new AbortController();
+    let reject!: (error: NativeActivationStopped) => void;
+    const stopped = new Promise<never>((_resolve, fail) => {
+      reject = fail;
+    });
+    const stop = (response: DesktopAppActivationFailure) => {
+      reject(new NativeActivationStopped({ response }));
+      queryController.abort();
+    };
+    const timeout = setTimeout(() => stop(expired()), expiresAt - Date.now());
+    const onAbort = () => stop(canceled());
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const thread = await Promise.race([
+        dependencies.resolveThread(ref, queryController.signal),
+        stopped,
+      ]);
+      if (thread === null) {
+        return failure(
+          request.requestId,
+          "thread-open-failed",
+          "This session is no longer available in the local environment.",
+        );
+      }
+      const pending = await Promise.race([
+        dependencies.isRequestPending(request.requestId),
+        stopped,
+      ]);
+      if (!pending || signal?.aborted) return canceled();
+      if (Date.now() >= expiresAt) return expired();
+      if (!dependencies.openSessionInPanels(ref)) await dependencies.navigateToThread(ref);
+      return {
+        version: 1,
+        requestId: request.requestId,
+        ok: true,
+        projectId: thread.projectId,
+        threadId: ref.threadId,
+      };
+    } catch (error) {
+      if (isNativeActivationStopped(error)) return error.response;
+      return failure(
+        request.requestId,
+        "thread-open-failed",
+        errorMessage(error, "T3 Panels could not open the session."),
+      );
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+      queryController.abort();
+    }
   }
 
   const requestPlatform = desktopPlatformToEnvironmentOs(request.platform);

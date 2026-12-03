@@ -1,3 +1,18 @@
+# T3 Panels
+
+T3 Panels is a local Windows fork of [T3 Code](https://github.com/pingdotgg/t3code),
+based on stable v0.1.13. It adds optional multi-conversation panels, scheduled
+task controls, and a Copy link control for chats. This is a personal fork, not
+an official T3 Code release. The fork has no automatic updates.
+
+See [Install T3 Panels from source](./INSTALL.md) for the Windows build and first
+run, or [T3 Panels fork features](./docs/fork/FEATURES.md) for what changed.
+
+The original upstream overview and installation instructions follow. They refer
+to official T3 Code, not to installing or updating this fork.
+
+## Upstream T3 Code
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

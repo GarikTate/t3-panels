@@ -120,6 +120,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           projectWorktreeCleanup: true,
           worktreesDirectory: true,
           threadAutoSettlementScope: true,
+          scheduledTaskRunThreads: true,
+          scheduledRunOwnership: true,
         });
       }
     }),

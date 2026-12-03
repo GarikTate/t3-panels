@@ -3,6 +3,13 @@ import { dismissContextMenu } from "../contextMenuFallback";
 import { useRightPanelStore } from "../rightPanelStore";
 
 const AREA_SELECTOR = "[data-workspace-area]";
+const PANEL_SELECTOR = "[data-session-panel-key]";
+function ownedWorkspaceElement(element: HTMLElement): boolean {
+  return element.closest<HTMLElement>(PANEL_SELECTOR)?.dataset.sessionPanelFocused !== "false";
+}
+function workspaceFocusKey(area: HTMLElement): string {
+  return `${area.closest<HTMLElement>(PANEL_SELECTOR)?.dataset.sessionPanelKey ?? ""}:${area.dataset.workspaceFocusKey ?? area.dataset.workspaceArea}`;
+}
 const FOCUS_BOUNDARY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [data-slot$="-popup"]:not([data-slot="tooltip-popup"]):not([role="tooltip"])';
 const FOCUSABLE_SELECTOR =
@@ -126,7 +133,7 @@ export function createWorkspaceFocusController(doc: Document) {
     if (!area?.dataset.workspaceArea) return;
     if (arrived && standsInFor(event.target, area)) markKeyboardArea(event.target);
     lastArea = area.dataset.workspaceArea;
-    const key = area.dataset.workspaceFocusKey ?? lastArea;
+    const key = workspaceFocusKey(area);
     lastFocused.delete(key);
     // Custom file trees retarget focusin to their nonfocusable shadow host.
     const target = event.composedPath().find((element) => element instanceof HTMLElement);
@@ -137,7 +144,7 @@ export function createWorkspaceFocusController(doc: Document) {
   doc.addEventListener("focusin", remember);
 
   const focusArea = (area: HTMLElement, restore = true, nested = true) => {
-    const key = area.dataset.workspaceFocusKey ?? area.dataset.workspaceArea!;
+    const key = workspaceFocusKey(area);
     const previous = restore ? lastFocused.get(key) : undefined;
     const usable = (element: HTMLElement) =>
       isWorkspaceElementVisible(element) && !element.matches(":disabled");
@@ -210,7 +217,7 @@ export function createWorkspaceFocusController(doc: Document) {
   };
   const focus = (name: string, restore = true, selector?: string) => {
     const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
-      isWorkspaceElementVisible,
+      (element) => isWorkspaceElementVisible(element) && ownedWorkspaceElement(element),
     );
     const area =
       name === "content"
@@ -264,6 +271,7 @@ export function createWorkspaceFocusController(doc: Document) {
       return false;
     const areas = Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR))
       .filter(isWorkspaceElementVisible)
+      .filter(ownedWorkspaceElement)
       .sort(
         (left, right) => Number(left.dataset.workspaceOrder) - Number(right.dataset.workspaceOrder),
       );
@@ -309,6 +317,7 @@ export function createWorkspaceFocusController(doc: Document) {
           ((lost.id && element.id === lost.id) ||
             (label && element.getAttribute("aria-label") === label)) &&
           isWorkspaceElementVisible(element) &&
+          ownedWorkspaceElement(element) &&
           !element.matches(":disabled"),
       );
       if (remounted) remounted.focus({ preventScroll: true });
@@ -396,6 +405,10 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
     if (state.userActionRevisionByThreadKey === previous.userActionRevisionByThreadKey) return;
     for (const [threadKey, revision] of Object.entries(state.userActionRevisionByThreadKey)) {
       if (previous.userActionRevisionByThreadKey[threadKey] === revision) continue;
+      const focusedPanel = document.querySelector<HTMLElement>(
+        '[data-session-panel-focused="true"]',
+      );
+      if (focusedPanel && focusedPanel.dataset.sessionPanelKey !== threadKey) continue;
       const next = state.byThreadKey[threadKey];
       const before = previous.byThreadKey[threadKey];
       if (next?.isOpen && (!before?.isOpen || next.activeSurfaceId !== before.activeSurfaceId))

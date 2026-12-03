@@ -17,14 +17,20 @@ import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 
 type UndoOptions = {
   action: "Settled" | "Snoozed" | "Unpinned" | "Archived" | "Discarded";
+  /** Shown in place of the action, which still decides grouping. */
+  shownAction?: ShownUndoAction;
   undo: () => Promise<AtomCommandResult<unknown, unknown>>;
   failureTitle: string;
   claim: ReturnType<typeof ThreadUndo.begin>;
   commit?: () => void;
 };
 
+/** Fork: a starred sub-agent's unpin or settle also unstars it. */
+export type ShownUndoAction = UndoOptions["action"] | "Unstarred" | "Settled and unstarred";
+
 type UndoNotice = {
   action: UndoOptions["action"];
+  shownAction: ShownUndoAction;
   count: number;
   undo: () => Promise<void>;
 };
@@ -37,7 +43,11 @@ const SUMMARY = {
   Unpinned: msg("Unpinned {count, plural, one {{count} thread} other {{count} threads}}"),
   Archived: msg("Archived {count, plural, one {{count} thread} other {{count} threads}}"),
   Discarded: msg("Discarded {count, plural, one {{count} draft} other {{count} drafts}}"),
-} satisfies Record<UndoOptions["action"], string>;
+  Unstarred: msg("Unstarred {count, plural, one {{count} thread} other {{count} threads}}"),
+  "Settled and unstarred": msg(
+    "Settled and unstarred {count, plural, one {{count} thread} other {{count} threads}}",
+  ),
+} satisfies Record<ShownUndoAction, string>;
 
 const UNDONE = {
   Settled: msg("Undid settle of {count, plural, one {{count} thread} other {{count} threads}}"),
@@ -47,8 +57,8 @@ const UNDONE = {
   Discarded: msg("Undid discard of {count, plural, one {{count} draft} other {{count} drafts}}"),
 } satisfies Record<UndoOptions["action"], string>;
 
-function threadUndoNoticeSummary(notice: Pick<UndoNotice, "action" | "count">): string {
-  return m(SUMMARY[notice.action], { count: notice.count });
+function threadUndoNoticeSummary(notice: Pick<UndoNotice, "shownAction" | "count">): string {
+  return m(SUMMARY[notice.shownAction], { count: notice.count });
 }
 
 /** Components pass `useMessages()` so the label follows a language switch. */
@@ -102,6 +112,10 @@ function refreshNotice() {
   }
   setNotice({
     action: latest.action,
+    // Only when every grouped entry shares it; a mixed group would mislabel some.
+    shownAction: group.every((entry) => entry.shownAction === latest.shownAction)
+      ? (latest.shownAction ?? latest.action)
+      : latest.action,
     count: group.length,
     undo: async () => {
       const current = group.filter((entry) => liveUndos.includes(entry) && entry.claim.isCurrent());

@@ -55,11 +55,23 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   SquareIcon,
+  StarIcon,
   UnplugIcon,
 } from "lucide-react";
+import { isStarredSubagent } from "../../starredSubagents/starredSubagents";
+import { useSetSubagentStarred } from "../../starredSubagents/useSetSubagentStarred";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useRef, useState, type ReactNode } from "react";
+import {
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import type { MessageResolver } from "~/i18n/messages";
+import { openSessionFromClick, sessionPanelsOn } from "../../sessionPanels/openSession";
+import { beginThreadPanelDrag } from "../../sessionPanels/threadPanelDrag";
+import { useRightPanelStore } from "../../rightPanelStore";
 
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -85,6 +97,7 @@ import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestr
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
+import { AgentStartedAgo } from "../../lineageTimes/AgentStartedAgo";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -498,6 +511,7 @@ export function ThreadRelationshipsPanel(props: {
   const providersByEnvironment = useEnvironmentProviders();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
+  const setSubagentStarred = useSetSubagentStarred();
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
@@ -695,8 +709,20 @@ export function ThreadRelationshipsPanel(props: {
     return null;
   }
 
+  const dragThread = (event: ReactPointerEvent, threadId: ThreadId, title: string) =>
+    beginThreadPanelDrag(event, scopeThreadRef(props.environmentId, threadId), title, () =>
+      useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false),
+    );
+
   // Idle children can be omitted from the shell; opening one loads its own detail.
-  const openThread = (threadId: ThreadId) => {
+  const openThread = (threadId: ThreadId, event?: ReactMouseEvent) => {
+    if (event && sessionPanelsOn()) {
+      event.preventDefault();
+      if (openSessionFromClick(scopeThreadRef(props.environmentId, threadId), event)) {
+        useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
+      }
+      return;
+    }
     const routeRef = resolveThreadOpenRoute(
       scopeThreadRef(props.environmentId, threadId),
       graph.nodes.get(threadId)?.thread ?? null,
@@ -837,6 +863,10 @@ export function ThreadRelationshipsPanel(props: {
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
       agent.startedAt &&
       ["pending", "running", "waiting"].includes(agent.status);
+    // Starring pins the sub-agent; an idle child the shell left out reads as unstarred.
+    const starRef = isSubagent && !isParent ? scopeThreadRef(props.environmentId, threadId) : null;
+    const childShell = node?.thread ?? relationshipShells.find((thread) => thread.id === threadId);
+    const isStarred = childShell !== undefined && isStarredSubagent(childShell);
     const threadTitle = relationshipThreadTitle({
       title:
         workflowGroup?.workflow.workflowName ??
@@ -865,10 +895,18 @@ export function ThreadRelationshipsPanel(props: {
     const project = projects.find((project) => project.id === node?.thread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
     const hint = relationshipHint(edge, props.threadId, isSideChat, m);
-    const openProps =
+    const sideThreadProps =
       isSideChat || (isSubagent && !isParent)
         ? trigger((intent) => openSideThreadRow(threadId, intent))
-        : { onClick: () => openThread(threadId) };
+        : null;
+    // With panels on, a click places the session by the panel click model.
+    const openProps = {
+      ...sideThreadProps,
+      onClick: (event: ReactMouseEvent) =>
+        sideThreadProps?.onClick && !sessionPanelsOn()
+          ? sideThreadProps.onClick(event)
+          : openThread(threadId, event),
+    };
     const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
     const relationshipTooltip = agent ? (
       <SubagentTooltipContent
@@ -894,13 +932,21 @@ export function ThreadRelationshipsPanel(props: {
     );
     const relationshipContent = (
       <>
-        <ThreadRelationshipIcon
-          driver={isSubagent && !isParent ? providerDriver : undefined}
-          provider={provider}
-          providerEntries={providerEntries}
-          fallbackIcon={RelationshipIcon}
-          status={rowStatus}
-        />
+        <span
+          className={cn(
+            "inline-flex shrink-0",
+            starRef !== null &&
+              (isStarred ? "invisible" : "group-hover:invisible group-focus-within:invisible"),
+          )}
+        >
+          <ThreadRelationshipIcon
+            driver={isSubagent && !isParent ? providerDriver : undefined}
+            provider={provider}
+            providerEntries={providerEntries}
+            fallbackIcon={RelationshipIcon}
+            status={rowStatus}
+          />
+        </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
             {threadTitle}
@@ -913,7 +959,7 @@ export function ThreadRelationshipsPanel(props: {
           <span
             className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
           >
-            <AgentElapsed agent={agent} compact />
+            <AgentStartedAgo agent={agent} />
           </span>
         ) : !isMergeTarget ? (
           <span
@@ -938,6 +984,7 @@ export function ThreadRelationshipsPanel(props: {
               variant="ghost"
               part={workflowGroup ? "primary" : "row"}
               {...openProps}
+              onPointerDown={(event: ReactPointerEvent) => dragThread(event, threadId, threadTitle)}
             />
           }
         >
@@ -979,7 +1026,10 @@ export function ThreadRelationshipsPanel(props: {
                     variant="ghost"
                     part="primary"
                     aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
-                    onClick={() => openThread(threadId)}
+                    onClick={(event) => openThread(threadId, event)}
+                    onPointerDown={(event: ReactPointerEvent) =>
+                      dragThread(event, threadId, threadTitle)
+                    }
                   />
                 }
               >
@@ -1051,6 +1101,33 @@ export function ThreadRelationshipsPanel(props: {
               ) : (
                 <SquareIcon aria-hidden className="size-3 fill-current" />
               )}
+            </SharedTooltipTrigger>
+          </div>
+        ) : null}
+        {starRef !== null ? (
+          // Over the agent icon at the far left, clear of the time and Stop on the right.
+          <div
+            className={cn(
+              "absolute left-1 top-1/2 -translate-y-1/2",
+              !isStarred &&
+                "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
+            )}
+          >
+            <SharedTooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  aria-label={gt("Star in sidebar")}
+                  aria-pressed={isStarred}
+                  onClick={() => void setSubagentStarred(starRef, !isStarred)}
+                />
+              }
+              label={isStarred ? gt("Unstar from sidebar") : gt("Star in sidebar")}
+              side="right"
+            >
+              <StarIcon aria-hidden className={cn("size-3", isStarred && "fill-current")} />
             </SharedTooltipTrigger>
           </div>
         ) : null}

@@ -147,6 +147,11 @@ const browserTestProject = {
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
         },
+        mouse: async ({ page }, action: "move" | "down" | "up", x: number, y: number) => {
+          await page.mouse.move(x, y);
+          if (action === "down") await page.mouse.down();
+          else if (action === "up") await page.mouse.up();
+        },
         // A press held across a render: userEvent only offers whole clicks.
         pointerDown: async ({ page }) => {
           await page.mouse.down();

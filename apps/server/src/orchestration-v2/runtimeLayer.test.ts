@@ -3921,6 +3921,37 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(pinnedProjection.thread.settledOverride, "active");
       assert.isNotNull(pinnedProjection.thread.unsettledAt);
 
+      // Agents star a sub-agent by pinning it, so a pin guard on sub-agents would break starring.
+      const subagentId = ThreadId.make("runtime-layer-lifecycle-subagent");
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("runtime-layer-lifecycle-subagent-created"),
+            type: "thread.created",
+            threadId: subagentId,
+            occurredAt: pinnedProjection.thread.updatedAt,
+            payload: {
+              ...pinnedProjection.thread,
+              id: subagentId,
+              pinnedAt: null,
+              pinOrderKey: null,
+              creationSource: "provider",
+              lineage: {
+                parentThreadId: threadId,
+                rootThreadId: threadId,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("runtime-layer-lifecycle-pin-subagent"),
+        threadId: subagentId,
+      });
+      assert.isNotNull((yield* orchestrator.getThreadProjection(subagentId)).thread.pinnedAt);
+
       const archive = yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("runtime-layer-lifecycle-archive"),

@@ -29,10 +29,12 @@ export function AppRouteModal({
   label,
   actionsRef,
   children,
+  beforeClose,
 }: {
   label: string;
   actionsRef?: RefObject<DialogPrimitive.Root.Actions | null>;
   children: ReactNode;
+  beforeClose?: () => boolean;
 }) {
   const closeAppModal = useCloseAppModal();
   const [open, setOpen] = useState(true);
@@ -90,6 +92,7 @@ export function AppRouteModal({
         ) {
           return eventDetails.cancel();
         }
+        if (beforeClose?.() === false) return;
         // Closing unmounts a focused field without a blur, so commit-on-blur rows would
         // drop what was typed. Blur first so they commit.
         blurFocusedWithin(popupRef.current);
@@ -116,7 +119,9 @@ export function AppRouteModal({
             backdropPressRef.current = event.target === event.currentTarget;
           }}
           onClick={(event) => {
-            if (backdropPressRef.current && event.target === event.currentTarget) setOpen(false);
+            if (backdropPressRef.current && event.target === event.currentTarget) {
+              if (beforeClose?.() !== false) setOpen(false);
+            }
             backdropPressRef.current = false;
           }}
         >

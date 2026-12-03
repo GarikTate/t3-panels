@@ -10,6 +10,7 @@ import { msg } from "gt-react";
 import { handleDesktopAppActivationRequest } from "../desktopAppActivation";
 import { m } from "../i18n/messages";
 import { newProjectId } from "../lib/utils";
+import { useSessionLinkActivationDependencies } from "../newChatLink/useSessionLinkActivationDependencies";
 import { readProjects, waitForProject } from "../state/entities";
 import { useEnvironment } from "../state/environments";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -33,70 +34,78 @@ export function useOpenLocalWorkspace() {
     label: "project unarchive",
   });
   const openThread = useNewThreadHandler();
+  const sessionLinkDependencies = useSessionLinkActivationDependencies();
   const shellHasSnapshot = useEnvironmentShellHasSnapshot(localEnvironment?.environmentId ?? null);
   const ready =
     localEnvironment?.connection.phase === "connected" &&
     localEnvironment.serverConfig !== null &&
     shellHasSnapshot;
 
-  const open = (request: DesktopAppActivationRequest) =>
-    handleDesktopAppActivationRequest(request, {
-      getTarget: () => {
-        if (
-          localEnvironment?.connection.phase !== "connected" ||
-          localEnvironment.serverConfig === null
-        ) {
-          return null;
-        }
-        return {
-          environmentId: localEnvironment.environmentId,
-          platform: localEnvironment.serverConfig.environment.platform.os,
-        };
-      },
-      findProject: (environmentId, workspaceRoot) =>
-        findProjectByPath(
-          readProjects().filter((project) => project.environmentId === environmentId),
-          workspaceRoot,
-        ) ?? null,
-      createProject: async (environmentId, workspaceRoot) => {
-        const projectId = newProjectId();
-        const result = await createProject({
-          environmentId,
-          input: {
-            projectId,
-            title: inferProjectTitleFromPath(workspaceRoot),
+  const open = (request: DesktopAppActivationRequest, signal?: AbortSignal) =>
+    handleDesktopAppActivationRequest(
+      request,
+      {
+        ...sessionLinkDependencies,
+        getTarget: () => {
+          if (
+            localEnvironment?.connection.phase !== "connected" ||
+            localEnvironment.serverConfig === null
+          ) {
+            return null;
+          }
+          return {
+            environmentId: localEnvironment.environmentId,
+            platform: localEnvironment.serverConfig.environment.platform.os,
+          };
+        },
+        findProject: (environmentId, workspaceRoot) =>
+          findProjectByPath(
+            readProjects().filter((project) => project.environmentId === environmentId),
             workspaceRoot,
-            createWorkspaceRootIfMissing: false,
-            defaultModelSelection: null,
-          },
-        });
-        if (result._tag === "Failure") {
-          const error = squashAtomCommandFailure(result);
-          throw error instanceof Error
-            ? error
-            : new Error(m(msg("T3 Code could not add the project.")));
-        }
-        return projectId;
+          ) ?? null,
+        createProject: async (environmentId, workspaceRoot) => {
+          const projectId = newProjectId();
+          const result = await createProject({
+            environmentId,
+            input: {
+              projectId,
+              title: inferProjectTitleFromPath(workspaceRoot),
+              workspaceRoot,
+              createWorkspaceRootIfMissing: false,
+              defaultModelSelection: null,
+            },
+          });
+          if (result._tag === "Failure") {
+            const error = squashAtomCommandFailure(result);
+            throw error instanceof Error
+              ? error
+              : new Error(m(msg("T3 Code could not add the project.")));
+          }
+          return projectId;
+        },
+        waitForProject: async (projectRef) => {
+          await waitForProject(projectRef);
+        },
+        openThread: (projectRef, options) => {
+          const project = readProjects().find(
+            (candidate) =>
+              candidate.environmentId === projectRef.environmentId &&
+              candidate.id === projectRef.projectId,
+          );
+          // Opening an archived project's folder again brings the project back.
+          if (project?.archivedAt != null) {
+            void updateProject({
+              environmentId: projectRef.environmentId,
+              input: { projectId: projectRef.projectId, archived: false },
+            }).then((result) =>
+              reportProjectFailure(m(msg("Failed to unarchive project")), result),
+            );
+          }
+          return openThread(projectRef, options);
+        },
       },
-      waitForProject: async (projectRef) => {
-        await waitForProject(projectRef);
-      },
-      openThread: (projectRef) => {
-        const project = readProjects().find(
-          (candidate) =>
-            candidate.environmentId === projectRef.environmentId &&
-            candidate.id === projectRef.projectId,
-        );
-        // Opening an archived project's folder again brings the project back.
-        if (project?.archivedAt != null) {
-          void updateProject({
-            environmentId: projectRef.environmentId,
-            input: { projectId: projectRef.projectId, archived: false },
-          }).then((result) => reportProjectFailure(m(msg("Failed to unarchive project")), result));
-        }
-        return openThread(projectRef);
-      },
-    });
+      signal,
+    );
 
   return { ready, open };
 }

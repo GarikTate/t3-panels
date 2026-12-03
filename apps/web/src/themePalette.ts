@@ -154,7 +154,10 @@ function lenientThemeColorOverrides(
 
 function parseStoredThemeColors(value: unknown, appearance: ThemeAppearance): ThemeColors | null {
   if (!isRecord(value)) return null;
-  return { ...getDefaultThemeColors(appearance), ...lenientThemeColorOverrides(value) };
+  return withThemeColorOverrides(
+    getDefaultThemeColors(appearance),
+    lenientThemeColorOverrides(value),
+  );
 }
 
 function parseStoredThemeVariants(
@@ -268,7 +271,7 @@ function publishedThemeColors(
     appearance === theme.appearance && theme.canvas !== undefined && theme.accent !== undefined
       ? createVividThemeColors(appearance, theme.canvas, theme.accent)
       : getDefaultThemeColors(appearance);
-  return { ...base, ...lenientThemeColorOverrides(colors ?? {}) };
+  return withThemeColorOverrides(base, lenientThemeColorOverrides(colors ?? {}));
 }
 
 function environmentThemeDefinition(theme: EnvironmentTheme): ThemeDefinition {
@@ -902,6 +905,7 @@ export function createVividThemeColors(
   const searchMatchActive = themeOklchToRgb(surfaceAt(0.4, Math.min(0.18, accent.C)));
 
   const actionHover: ThemeOklch = { ...action, L: action.L + (dark ? 0.06 : -0.06) };
+  const sidebarForeground = foregroundOn(sidebarRgb);
 
   return {
     ...defaults,
@@ -948,12 +952,13 @@ export function createVividThemeColors(
     searchMatchActiveBackground: themeRgbToThemeColor(searchMatchActive),
     searchMatchActiveForeground: themeRgbToThemeColor(readableThemeForeground(searchMatchActive)),
     sidebar: themeColor(sidebar),
-    sidebarForeground: foregroundOn(sidebarRgb),
+    sidebarForeground,
     sidebarMutedForeground: themeRgbToThemeColor(standardMutedThemeText(sidebarRgb, textRgb)),
     sidebarControlSurface: themeColor(surfaceAt(dark ? 0.1 : 0.07, tintC * 1.5)),
     sidebarRowHover: themeColor(surfaceAt(dark ? 0.08 : 0.06, Math.min(0.08, accent.C * 0.45))),
     sidebarRowActive: themeColor(surfaceAt(dark ? 0.12 : 0.09, Math.min(0.1, accent.C * 0.55))),
     sidebarRowSelected: themeColor(surfaceAt(dark ? 0.14 : 0.1, Math.min(0.11, accent.C * 0.6))),
+    ...sidebarPanelColors(sidebarForeground),
     sidebarBorder: themeColor(surfaceAt(dark ? 0.17 : 0.12, Math.min(0.08, accent.C * 0.4))),
     terminalBackground: themeRgbToThemeColor(canvasRgb),
     terminalForeground: themeRgbToThemeColor(textRgb),
@@ -1026,6 +1031,34 @@ function standardMutedThemeText(
 
 export function getDefaultThemeColors(appearance: ThemeAppearance): ThemeColors {
   return appearance === "dark" ? T3_CHAT_THEME.variants!.dark! : T3_CHAT_THEME.colors;
+}
+
+type SidebarPanelRole =
+  | "sidebarPanelFocused"
+  | "sidebarPanelFocusedStripe"
+  | "sidebarPanelVisible"
+  | "sidebarPanelVisibleStripe";
+
+/** Session-panel row tints: the sidebar text color at fixed strengths. */
+export function sidebarPanelColors(sidebarForeground: string): Pick<ThemeColors, SidebarPanelRole> {
+  const parsed = parseThemeColor(sidebarForeground);
+  if (!parsed) throw new Error(`"${sidebarForeground}" is not a theme color.`);
+  const tint = (alpha: number) => formatOklchThemeColor(parsed.color, alpha * parsed.alpha);
+  return {
+    sidebarPanelFocused: tint(0.18),
+    sidebarPanelFocusedStripe: tint(0.85),
+    sidebarPanelVisible: tint(0.09),
+    sidebarPanelVisibleStripe: tint(0.35),
+  };
+}
+
+/** Panel-row roles a theme leaves out follow its own sidebar text, not the fallback palette's. */
+function withThemeColorOverrides(base: ThemeColors, overrides: ThemeColorOverrides): ThemeColors {
+  return {
+    ...base,
+    ...sidebarPanelColors(overrides.sidebarForeground ?? base.sidebarForeground),
+    ...overrides,
+  };
 }
 
 export function updateThemeColorFamily(
@@ -1170,12 +1203,15 @@ export function updateThemeColorFamily(
         codeBackground: normalized,
         codeForeground: foregroundOn(selectedOnCanvas),
       };
-    case "sidebar":
+    case "sidebar": {
+      const sidebarForeground = foregroundOn(selectedOnCanvas);
       return {
         ...colors,
         sidebar: normalized,
-        sidebarForeground: foregroundOn(selectedOnCanvas),
+        sidebarForeground,
+        ...sidebarPanelColors(sidebarForeground),
       };
+    }
     case "sidebarRowSelected": {
       const sidebar = parseThemeRgbColor(colors.sidebar, canvas);
       const selectedOnSidebar = selectedOn(sidebar);
@@ -1602,10 +1638,10 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
         );
       }
       const variantFallback = getDefaultThemeColors(variantAppearance);
-      variants[variantAppearance] = {
-        ...variantFallback,
-        ...parseThemeColorOverrides(variantColors),
-      };
+      variants[variantAppearance] = withThemeColorOverrides(
+        variantFallback,
+        parseThemeColorOverrides(variantColors),
+      );
     }
   }
 
@@ -1613,7 +1649,7 @@ export function parseThemeFile(value: unknown): ThemeDefinition {
     id,
     label: name.trim(),
     appearance,
-    colors: { ...fallback, ...overrides },
+    colors: withThemeColorOverrides(fallback, overrides),
     ...(Object.keys(variants).length > 0 ? { variants } : {}),
     ...(collection ? { collection } : {}),
     ...(value.managed === true ? { managed: true } : {}),
@@ -1705,6 +1741,10 @@ const APP_THEME_VARIABLES: Readonly<Record<ThemeColorRole, string>> = {
   sidebarRowHover: "--app-theme-sidebar-row-hover",
   sidebarRowActive: "--app-theme-sidebar-row-active",
   sidebarRowSelected: "--app-theme-sidebar-row-selected",
+  sidebarPanelFocused: "--app-theme-sidebar-panel-focused",
+  sidebarPanelFocusedStripe: "--app-theme-sidebar-panel-focused-stripe",
+  sidebarPanelVisible: "--app-theme-sidebar-panel-visible",
+  sidebarPanelVisibleStripe: "--app-theme-sidebar-panel-visible-stripe",
   sidebarBorder: "--app-theme-sidebar-border",
   terminalBackground: "--app-theme-terminal-background",
   terminalForeground: "--app-theme-terminal-foreground",

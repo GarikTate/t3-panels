@@ -1,4 +1,5 @@
-import { useLayoutEffect } from "react";
+import { use, useLayoutEffect } from "react";
+import { BackgroundThreadContext } from "./backgroundThread";
 import type { RunId } from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { TimelineEntry } from "../../session-logic";
@@ -39,10 +40,11 @@ export function useThreadFindPositionReader({
   readonly rows: MessagesTimelineRow[];
   readonly contentInsetEndAdjustment: number;
 }) {
+  const background = use(BackgroundThreadContext);
   // Layout effect so a find opened right after a thread switch reads this viewport.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches the timeline viewport's position reader to the thread find registry
   useLayoutEffect(() => {
-    if (!timelineViewportElement) return;
+    if (background || !timelineViewportElement) return;
     const read: ThreadFindPositionReader = (query) => {
       const foldRunIds =
         findFoldRunIds ??
@@ -92,6 +94,7 @@ export function useThreadFindPositionReader({
     };
     return attachThreadFindTimeline({ threadKey, readPosition: read, navigate });
   }, [
+    background,
     contentInsetEndAdjustment,
     findFoldRunIds,
     isWorking,

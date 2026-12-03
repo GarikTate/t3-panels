@@ -1,8 +1,10 @@
+import type { ClickLike } from "../../sessionPanels/clickModel";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
-import type { ContextMenuSource } from "@t3tools/contracts";
+import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { T, useGT, useMessages } from "gt-react";
 import { SquarePenIcon, XIcon } from "lucide-react";
@@ -27,6 +29,7 @@ import {
   type ComposerThreadDraftState,
   type DraftSessionState,
 } from "../../composerDraftStore";
+import { beginThreadPanelDrag } from "../../sessionPanels/threadPanelDrag";
 import {
   draftPenClassName,
   draftSurfaceClassName,
@@ -68,13 +71,14 @@ export function draftTerminalLabel(
 
 const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   draftId: DraftId;
+  session: DraftSessionState;
   composer: ComposerThreadDraftState | null;
   terminalLabel: string | null;
   project: ProjectFaviconProject | null;
   projectDisplayName: string | null;
   isActive: boolean;
   jumpLabel: string | null;
-  onNavigate: (draftId: DraftId) => void;
+  onNavigate: (draftId: DraftId, threadRef: ScopedThreadRef, event: ClickLike) => void;
   onDiscard: (draftId: DraftId) => void;
   onContextMenu: (
     draftId: DraftId,
@@ -82,7 +86,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     source: ContextMenuSource,
   ) => void;
 }) {
-  const { draftId, onContextMenu, onDiscard, onNavigate } = props;
+  const { draftId, onContextMenu, onDiscard, onNavigate, session } = props;
   const composer = props.composer ?? EMPTY_COMPOSER_PARTS;
   const gt = useGT();
   const resolve = useMessages();
@@ -123,7 +127,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
-  const handleActivate = () => onNavigate(draftId);
+  const draftRef = () => scopeThreadRef(session.environmentId, session.threadId);
+  const handleActivate = (event: ReactMouseEvent) => onNavigate(draftId, draftRef(), event);
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     // Keys targeting the nested discard button belong to the button:
     // preventDefault here would swallow Space's synthesized click and
@@ -135,7 +140,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       onContextMenu(draftId, { x: rect.left, y: rect.bottom }, "keyboard");
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      onNavigate(draftId);
+      onNavigate(draftId, draftRef(), event);
     }
   };
   const handleContextMenu = (event: ReactMouseEvent) => {
@@ -161,6 +166,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
           props.isActive ? "bg-sidebar-row-active" : draftSurfaceClassName,
         )}
         onClick={handleActivate}
+        onPointerDown={(event) => beginThreadPanelDrag(event, draftRef(), preview)}
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >
@@ -268,7 +274,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   projectByKey: ReadonlyMap<string, EnvironmentProject>;
   projectDisplayNameByKey: ReadonlyMap<string, string>;
   routeDraftId: string | null;
-  onNavigateToDraft: (draftId: DraftId) => void;
+  onNavigateToDraft: (draftId: DraftId, threadRef: ScopedThreadRef, event: ClickLike) => void;
   onDraftContextMenu: (
     draftId: DraftId,
     position: { x: number; y: number },
@@ -302,6 +308,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
           <SidebarDraftRow
             key={draftId}
             draftId={draftId}
+            session={session}
             composer={composer}
             terminalLabel={draftTerminalLabel(session, props.terminalLabels)}
             project={props.projectByKey.get(projectKey) ?? null}
